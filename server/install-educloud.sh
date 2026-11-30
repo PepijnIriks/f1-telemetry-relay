@@ -23,7 +23,8 @@
 #  Run it on pg-01 (as a user that may use sudo):
 #      sudo bash install-educloud.sh
 #      sudo bash install-educloud.sh --show              shows the logins again
-#      sudo bash install-educloud.sh --new-password      new password for f1_relay
+#      sudo bash install-educloud.sh --new-password      new passwords for f1_relay AND f1_monitor
+#      sudo bash install-educloud.sh --monitor-password  choose an own password for f1_monitor only
 #  Other networks/addresses: set them in front, e.g.  sudo RIG_NET=10.1.2.0/24 bash install-educloud.sh
 # =====================================================================================================
 set -euo pipefail
@@ -63,6 +64,34 @@ show_logins() {
 }
 
 if [ "${1:-}" = "--show" ]; then show_logins; exit 0; fi
+
+# Own password for f1_monitor (admin panel / Grafana), easier to type on a console. f1_relay does not change.
+if [ "${1:-}" = "--monitor-password" ]; then
+    echo "New password for $MONITOR: at least 16 letters/digits, nothing else. It is not shown while typing."
+    read -r -s -p "Password: " MP; echo
+    read -r -s -p "Again:    " MP2; echo
+    [ "$MP" = "$MP2" ] || die "Not the same."
+    [ "${#MP}" -ge 16 ] || die "Too short (at least 16)."
+    case "$MP" in *[!0-9a-zA-Z]*) die "Only letters and digits.";; esac
+    sudo -u postgres psql -qtA -v ON_ERROR_STOP=1 -c "ALTER ROLE $MONITOR WITH PASSWORD '$MP'" >/dev/null \
+        || die "Could not change it (has the script run once on this server?)"
+    umask 077
+    cat > "$MONITOR_FILE" <<EOF
+F1 database on pg-01 (changed $(date '+%Y-%m-%d %H:%M')) - login of the ADMIN PANEL (web-01/02) and Grafana
+
+  Host:      10.10.2.20          (pg-01 in the App tier)
+  Port:      5432
+  Database:  $DB
+  User:      $MONITOR
+  Password:  $MP
+  TLS/SSL:   require
+
+Read only: it can see all F1 data and the server statistics, but change nothing (docs/ADMIN.md).
+EOF
+    unset MP MP2
+    echo "Done. Now on web-01 and web-02:  sudo bash server/install-admin.sh --new-password  (same password)"
+    exit 0
+fi
 NEW_PASSWORD=0
 [ "${1:-}" = "--new-password" ] && NEW_PASSWORD=1
 

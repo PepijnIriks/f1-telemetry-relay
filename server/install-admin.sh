@@ -60,7 +60,7 @@ if [ ! -f "$ENV_FILE" ] || [ "${1:-}" = "--new-password" ]; then
     echo "Password of $MONITOR (on pg-01: sudo bash install-educloud.sh --show). It is not shown while typing."
     read -r -s -p "Password: " PW; echo
     [ -n "$PW" ] || { echo "No password given."; exit 1; }
-    case "$PW" in *[!0-9a-zA-Z]*) echo "Only letters and digits expected (the script on pg-01 makes those)."; exit 1;; esac
+    case "$PW" in *[!0-9a-zA-Z]*) echo "Only letters and digits expected (the script on pg-01 only allows those)."; exit 1;; esac
     umask 077
     cat > "$ENV_FILE" <<EOF
 # F1 admin panel - made by install-admin.sh. Contains a password: only root and $SVC_USER can read it.
