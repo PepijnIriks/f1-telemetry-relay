@@ -2,6 +2,34 @@
 
 What changed in each version, in plain words. The details of every change are in the commits on GitHub.
 
+## v2.0 - November 2026
+
+### The relay becomes a collector; new Educloud setup
+The race dashboard / website is now built by another group on the stored data. This project does one job:
+get **all** game data from the simulator into the database, safely and without losing anything.
+
+- **Collector instead of relay:** `src/collector.py` (started by `start.bat`) receives every F1 22 packet and
+  stores it, plus runs, lap and sector times, corners and lap traces. The own website (Live / Raw / Races /
+  Leaderboard), the live forwarding to a demo website, demo mode (`demo.bat`) and the demo website VM
+  (`server/install-web.sh`) are gone.
+- **Still there:** data waits on the PC when the database can't be reached (`data\spool`), one run per driver,
+  the "F1 driver" window and the number menu in the black window, the login in the Windows Credential Manager,
+  `tools.bat` (database info, CSV export, compression, read-only account, tests, GitHub).
+- **Heartbeat** (`f1_status`, every 30 s): driver, track, packets per second, stored, waiting on the PC, database
+  size. Used by the infra team's admin dashboard in Grafana: [ADMIN.md](ADMIN.md).
+- **Status in the black window:** one `[STATUS]` line per minute and a `[LAP]` line per completed lap;
+  http://127.0.0.1:8000/api/status on the game PC.
+- **VPN:** `start.bat` connects the Educloud VPN (`VPN_NAME=F1-EduCloud-LAN`) before the collector starts; if
+  that fails the collector starts anyway and the data waits on the PC.
+- **`start.bat test`:** a fake game whose data is stored with driver `TEST`, to test the whole chain without
+  the game.
+- **New Educloud setup** ([EDUCLOUD.md](EDUCLOUD.md)): VPC with DMZ / App / Mgmt tiers, the database on pg-01,
+  the game PC through the Educloud remote access VPN (145.220.72.237). `server/install-educloud.sh` is rewritten
+  for it: every account only from its own network, a new read-only account `f1_monitor` for the admin
+  dashboard, the PostgreSQL version of Ubuntu itself, safe to run again on a server that was set up by hand.
+- Fixed along the way: `f1_sessions` (the run overview) was written by the website; the collector now writes it
+  itself every 2 seconds and once more when it stops.
+
 ## v1.3 - November 2026
 
 ### The database moves from Azure to Fontys Educloud

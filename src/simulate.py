@@ -3,7 +3,7 @@ Fake game for testing/demos without F1 22.
 Sends real F1 22 packets (Session, LapData for 20 cars, CarTelemetry, CarStatus, CarDamage,
 Motion, Participants and Events) to the relay, with a moving car, lap times and sectors.
 Every start is a new "race". The car drives Barcelona and brakes for the real (official) corners,
-so the corner comparison in the Races tab has something to show.
+so the corner analysis has something to store (start.bat test).
 
 Usage:    python src/simulate.py                       (to 127.0.0.1:20777)
           python src/simulate.py 192.168.1.20 20777

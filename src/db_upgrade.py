@@ -383,7 +383,7 @@ def main():
             return
         if p["relay_seen_s"] is not None and p["relay_seen_s"] < 120:
             say("\nThe relay seems to be running (it updated its status less than 2 minutes ago).")
-            if not ask("Close the relay first. Continue anyway?"):
+            if not ask("Close the collector first (start.bat window). Continue anyway?"):
                 return
         raw = p["raw"]
         did = False

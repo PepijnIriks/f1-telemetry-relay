@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS f1_lap_traces (
     time_ms INTEGER[],
     PRIMARY KEY (run_id, lap_num)
 );
+-- Heartbeat of the collector (src/status.py): one row, updated every 30 seconds while it runs
+CREATE TABLE IF NOT EXISTS f1_status (
+    name TEXT PRIMARY KEY,
+    updated_at TIMESTAMPTZ NOT NULL,
+    info JSONB NOT NULL
+);
 """
 TRACE_INSERT = """
     INSERT INTO f1_lap_traces (run_id, lap_num, track_id, track_length, step_m, speed, throttle, brake, time_ms)
