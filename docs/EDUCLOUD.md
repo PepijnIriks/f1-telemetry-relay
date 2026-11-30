@@ -37,12 +37,13 @@ flowchart TB
 | What | Where | Notes |
 |---|---|---|
 | **pg-01** | 10.10.2.20 (App tier) and **10.1.1.20** (LAN) | PostgreSQL, database `f1`. The game PC uses 10.1.1.20 |
-| web-01 / web-02 | 10.10.2.10 / 10.10.2.11, port 3000 | The dashboard group's website |
-| caddy-01 | 10.10.1.10 (DMZ) | HTTPS + load balancing to web-01/02, Suricata IDS |
+| web-01 / web-02 | 10.10.2.10 / 10.10.2.11, port 3000 (website), 3001 (admin panel) | The dashboard group's website (later) and the infra team's admin panel (`server/install-admin.sh`) |
+| caddy-01 | 10.10.1.10 (DMZ) | HTTPS + load balancing to web-01/02, Suricata IDS (`server/install-proxy.sh`) |
 | mon-01 | 10.10.3.20 (Mgmt) | Monitoring and the admin dashboard ([ADMIN.md](ADMIN.md)) |
 | **VPN for the game PC** | **145.220.72.237** (public IP of LAN) | Remote access VPN (L2TP/IPsec); clients get 10.1.2.2-10.1.2.8 |
 | VPN for admins | 10.53.15.64 (VPC, Fontys-internal) | Remote access VPN; clients get 10.20.0.2-10.20.0.20. Needs the Educloud OpenVPN first |
 | Website | https://10.1.51.92 (VPC, Fontys-internal) | Port forward 443 -> caddy-01 |
+| **Admin panel** | **https://10.1.51.92/admin/** | Login `infra`; what comes in and where it is stored ([ADMIN.md](ADMIN.md)) |
 
 VPN users (Network > VPN Users in Educloud) count for both VPNs. Give every person and the game PC their own
 user (the game PC: `f1rig`), so one can be removed without bothering the others.
@@ -56,7 +57,7 @@ user (the game PC: `f1rig`), so one can be removed without bothering the others.
 | DMZ (`acl-dmz`) | everywhere | 443 (HTTPS to Caddy) |
 | | Mgmt tier | all |
 | | VPC VPN clients 10.20.0.0/24 | 22 (SSH) |
-| App (`acl-app`) | DMZ | 3000 (Caddy to the websites) |
+| App (`acl-app`) | DMZ | 3000 (Caddy to the websites), 3001 (Caddy to the admin panel) |
 | | Mgmt tier | all |
 | | VPC VPN clients | 5432, 22 |
 | Mgmt (`acl-mgmt`) | VPC VPN clients | all |
@@ -68,7 +69,7 @@ All tiers may send out (updates).
 **Firewall on pg-01 (ufw)**, set by `server/install-educloud.sh`: PostgreSQL only from the game PC's VPN
 (10.1.2.0/24), the App tier and the Mgmt tier; SSH only from the VPC VPN and the Mgmt tier.
 **PostgreSQL itself** (pg_hba) also checks per account: `f1_relay` only from the VPN clients, `f1_reader` from
-the VPN clients and the App tier, `f1_monitor` only from the Mgmt tier; always encrypted, always with a password.
+the VPN clients and the App tier, `f1_monitor` from the App tier (admin panel) and the Mgmt tier; always encrypted, always with a password.
 
 ## pg-01 (database server)
 
@@ -194,3 +195,21 @@ sudo -u postgres pg_restore --dbname=f1 --no-owner --role=f1_relay /var/backups/
   the game PC in the Windows Credential Manager.
 - **Nothing gets lost:** data waits on the game PC when the database can't be reached; nightly backups on pg-01.
 - Default passwords of new VMs (`ubuntu/ubuntu`) must be changed right away (`passwd`).
+
+## web-01 / web-02 (admin panel) and caddy-01 (load balancer)
+
+No website runs yet; only the admin panel of the infra team. Log in with SSH through the VPN for admins
+(10.53.15.64), or use the console in Educloud. Get the repository on each server first:
+`git clone https://github.com/PepijnIriks/f1-telemetry-relay.git` (or copy the folder with `scp -r`).
+
+1. **pg-01**: `sudo bash install-educloud.sh` again (lets `f1_monitor` in from the App tier), then
+   `sudo bash install-educloud.sh --show` for the `f1_monitor` password.
+2. **web-01** and **web-02**: `cd f1-telemetry-relay` and `sudo bash server/install-admin.sh` (asks the
+   `f1_monitor` password). Ends with "Database: reachable".
+3. **caddy-01**: `cd f1-telemetry-relay` and `sudo bash server/install-proxy.sh` (asks a new password for the
+   login `infra`). Ends with both web servers "reachable".
+4. Open https://10.1.51.92/admin/ (accept the certificate warning once). The footer says which web server
+   answered; refresh a few times to see the load balancer switch.
+
+When the dashboard group's website runs on port 3000 of both web servers:
+`sudo SITE_READY=1 bash server/install-proxy.sh` on **caddy-01**.

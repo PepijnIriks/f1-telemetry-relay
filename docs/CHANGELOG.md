@@ -2,6 +2,20 @@
 
 What changed in each version, in plain words. The details of every change are in the commits on GitHub.
 
+## v2.1 - November 2026
+
+### Admin panel on the web servers, behind the load balancer
+- **Admin panel** (`admin/`): a read-only page for the infra team at https://10.1.51.92/admin/ - is the collector
+  running, which driver/track, packets per minute, packet types, every table with rows and size, connections and
+  the latest runs. Runs on web-01 and web-02 (port 3001) as account `f1_monitor`.
+- **`server/install-admin.sh`** (web-01/02): service `f1-admin` with its own user and systemd hardening, password
+  in `/etc/f1-admin/admin.env` (only root can read), firewall: only caddy-01 may reach the panel.
+- **`server/install-proxy.sh`** (caddy-01): Caddy with HTTPS, load balancing with health checks over both web
+  servers, a login on `/admin/`, security headers; "coming soon" on `/` until the website exists; Suricata IDS
+  with daily rule updates; firewall.
+- **pg-01:** `f1_monitor` may now also log in from the App tier (run `install-educloud.sh` again).
+- **Educloud:** ACL `acl-app` rule 11: port 3001 from the DMZ.
+
 ## v2.0 - November 2026
 
 ### The relay becomes a collector; new Educloud setup

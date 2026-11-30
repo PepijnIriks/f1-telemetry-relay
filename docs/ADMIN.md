@@ -1,9 +1,30 @@
-# Admin dashboard for the infra team
+# Admin panel and dashboard for the infra team
 
-What comes in, from where, and where it is stored: an admin dashboard in **Grafana on mon-01**, on top of the
-database `f1` on pg-01. It only reads (account `f1_monitor`), so it can never change or delete race data.
+What comes in, from where, and where it is stored. Both only read (account `f1_monitor`), so they can never
+change or delete race data.
 
-## 1. Data source (once, in Grafana)
+## Admin panel: https://10.1.51.92/admin/
+
+A ready-made page (`admin/app.py`) on **web-01 and web-02** (port 3001), behind the load balancer on
+**caddy-01** with a login (user `infra`). Reach it from the Fontys network or the Educloud OpenVPN.
+Install: see "web-01 / web-02 and caddy-01" in [EDUCLOUD.md](EDUCLOUD.md).
+
+It shows, refreshed every 5 seconds:
+- **Collector on the game PC**: running or not (heartbeat), driver, track, session, packets per second,
+  how many are still waiting on the game PC
+- **Where it is stored**: pg-01, database `f1`, PostgreSQL version, encryption, size of the disk used
+- **Connected to the database**: which account from which address (game PC via VPN, website, monitoring)
+- **Packets per minute** over the last 30 minutes, **packet types** with their share, **every table** with
+  what it holds, rows and size, and the **latest runs** with laps and best lap
+- the footer says which web server answered (load balancing)
+
+Troubleshooting: on the web server `sudo systemctl status f1-admin` and `sudo journalctl -u f1-admin -n 30`;
+on caddy-01 `sudo journalctl -u caddy -n 30`. "Database not reachable": run `install-educloud.sh` again on pg-01.
+
+## Grafana on mon-01 (optional, for whoever sets up monitoring)
+
+The same information as panels in Grafana, on top of the database `f1` on pg-01.
+### 1. Data source (once, in Grafana)
 *Connections > Data sources > Add > PostgreSQL*:
 
 | Setting | Value |
@@ -16,7 +37,7 @@ database `f1` on pg-01. It only reads (account `f1_monitor`), so it can never ch
 
 *Save & test* must say "Database Connection OK".
 
-## 2. Panels
+### 2. Panels
 Each block is one panel (Code mode in the query editor). Refresh the dashboard every 30 s.
 
 **Is the collector running?** (Stat / Table) - the heartbeat the collector writes every 30 seconds.
@@ -84,7 +105,7 @@ FROM f1_sessions s ORDER BY s.last_seen_at DESC LIMIT 20;
 Track and session numbers are explained in [DATA.md](DATA.md). Runs with driver `TEST` come from
 `start.bat test` (fake game), not from a real race.
 
-## 3. Alert (optional)
+### 3. Alert (optional)
 *Alerting > Alert rules > New*: data source `f1`, query
 `SELECT extract(epoch FROM now() - updated_at) AS age FROM f1_status WHERE name = 'relay'`,
 condition **age > 120**, pending period 2 minutes. Only useful while racing: outside racing hours the collector

@@ -10,12 +10,12 @@
 #  Sets up, in one go and safe to run again:
 #    - PostgreSQL (the version of Ubuntu itself) and, when available, TimescaleDB for compression
 #    - database "f1" with the login "f1_relay" (long random password, made here) for the collector
-#    - "f1_monitor": read-only + statistics, for the admin dashboard in Grafana on mon-01 (docs/ADMIN.md)
+#    - "f1_monitor": read-only + statistics, for the admin panel on web-01/02 and Grafana on mon-01 (docs/ADMIN.md)
 #    - encrypted connections only (TLS), password login only (scram-sha-256), no remote superuser,
 #      and every account only from its own network:
 #          f1_relay    from the VPN clients (game PC)              RIG_NET
 #          f1_reader   from the VPN clients and the App tier       RIG_NET, WEB_NET  (made with tools.bat > 7)
-#          f1_monitor  from the Mgmt tier (mon-01)                 MGMT_NET
+#          f1_monitor  from the App tier (admin panel) and Mgmt    WEB_NET, MGMT_NET
 #    - firewall (ufw): PostgreSQL only from those networks, SSH only from the VPC VPN (ADMIN_NET) and the
 #      Mgmt tier; fail2ban against SSH guessing
 #    - a backup of the whole database every night (/var/backups/f1, the last 14 are kept)
@@ -169,6 +169,7 @@ hostssl   $DB   $ROLE      $RIG_NET   scram-sha-256
 hostssl   $DB   $READER     $RIG_NET   scram-sha-256
 hostssl   $DB   $READER     $WEB_NET  scram-sha-256
 hostssl   $DB   $MONITOR    $MGMT_NET  scram-sha-256
+hostssl   $DB   $MONITOR    $WEB_NET   scram-sha-256
 # ---- F1 END
 EOF
 

@@ -11,7 +11,7 @@ from close_guard import CloseGuard
 from drivers import DriverList
 
 ROOT = paths.ROOT                  # the project folder (used by the other modules)
-VERSION = "2.0"                    # shown in the heartbeat (f1_status) and in the black window
+VERSION = "2.1"                    # shown in the heartbeat (f1_status) and in the black window
 
 
 def load_config():

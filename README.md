@@ -63,10 +63,11 @@ everywhere; each computer only needs the VPN and the database login once.
 | | |
 |---|---|
 | `start.bat`, `tools.bat` | The two things you double-click |
-| `server/` | `install-educloud.sh`: sets up the database server pg-01 |
+| `server/` | `install-educloud.sh` (database server pg-01), `install-admin.sh` (admin panel on web-01/02), `install-proxy.sh` (load balancer caddy-01) |
+| `admin/` | The infra team's admin panel (https://10.1.51.92/admin/): what comes in and where it is stored |
 | `config/` | Settings (`config.env`, no passwords) and the official F1 corner list |
 | `src/` | The collector (Python): start file `collector.py`, one module per job |
-| `docs/` | [Guide](docs/GUIDE.md), [Educloud setup](docs/EDUCLOUD.md), [database guide for the dashboard group](docs/DATA.md), [admin dashboard](docs/ADMIN.md), [changelog](docs/CHANGELOG.md) |
+| `docs/` | [Guide](docs/GUIDE.md), [Educloud setup](docs/EDUCLOUD.md), [database guide for the dashboard group](docs/DATA.md), [admin panel](docs/ADMIN.md), [changelog](docs/CHANGELOG.md) |
 | `tests/` | Automated tests (`tools.bat` > 8; GitHub runs them for every change) |
 | `data/` | Made by this computer itself: data waiting for the database, exports, logs. Not on GitHub |
 | `.venv/` | The Python environment, made by `start.bat`. Not on GitHub; never copy it to another computer |

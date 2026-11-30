@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# =====================================================================================================
+#  F1 reverse proxy / load balancer - caddy-01 (DMZ 10.10.1.10, Ubuntu 24.04 / 26.04)
+#
+#  Sets up, safe to run again:
+#    - Caddy: HTTPS (own certificate, "tls internal": the VPC address is Fontys-internal, Let's Encrypt cannot
+#      reach it) and load balancing over web-01 and web-02 with a health check
+#        https://<VPC public IP>/admin/   admin panel of the infra team, behind a login (user "infra")
+#        https://<VPC public IP>/         "coming soon" - the website of the dashboard group comes later on
+#                                         port 3000 of web-01/02 (see SITE_READY below)
+#      plus security headers, no server banner, access log in /var/log/caddy/access.log
+#    - Suricata IDS on the network card (rules via suricata-update), alerts in /var/log/suricata/fast.log
+#    - firewall (ufw): 80/443 open, SSH only from the VPC VPN and the Mgmt tier; fail2ban against SSH guessing
+#
+#  Run it from the repository folder on caddy-01:
+#      sudo bash server/install-proxy.sh                     asks the password for the admin panel login once
+#      sudo bash server/install-proxy.sh --new-password      other password for the admin panel
+#  When the website of the dashboard group runs on web-01/02:3000:   sudo SITE_READY=1 bash server/install-proxy.sh
+# =====================================================================================================
+set -euo pipefail
+
+ADDRESSES="${ADDRESSES:-10.1.51.92, 10.10.1.10, localhost}"     # names/IPs the site answers on
+WEBS="${WEBS:-10.10.2.10 10.10.2.11}"                          # web-01 web-02
+ADMIN_PORT="${ADMIN_PORT:-3001}"
+SITE_PORT="${SITE_PORT:-3000}"
+SITE_READY="${SITE_READY:-0}"
+ADMIN_USER="${ADMIN_USER:-infra}"
+MGMT_NET="${MGMT_NET:-10.10.3.0/24}"
+ADMIN_NET="${ADMIN_NET:-10.20.0.0/24}"
+HOME_NET="${HOME_NET:-[10.10.0.0/16,10.1.1.0/24,10.1.2.0/24]}"  # for Suricata
+USERS_FILE=/etc/caddy/admin-users.caddy
+
+say() { printf '\n== %s\n' "$*"; }
+[ "$(id -u)" = 0 ] || { echo "Run with sudo:  sudo bash $0"; exit 1; }
+
+say "1/5  Packages (Caddy, Suricata, firewall)"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q caddy suricata ufw fail2ban curl
+
+say "2/5  Login for the admin panel (user '$ADMIN_USER')"
+if [ ! -s "$USERS_FILE" ] || [ "${1:-}" = "--new-password" ]; then
+    echo "Choose a password for the admin panel (at least 12 characters). It is not shown while typing."
+    read -r -s -p "Password: " PW; echo
+    read -r -s -p "Again:    " PW2; echo
+    [ "$PW" = "$PW2" ] || { echo "Not the same."; exit 1; }
+    [ "${#PW}" -ge 12 ] || { echo "Too short (at least 12)."; exit 1; }
+    HASH="$(caddy hash-password --plaintext "$PW")"
+    unset PW PW2
+    umask 027
+    printf '%s %s\n' "$ADMIN_USER" "$HASH" > "$USERS_FILE"
+fi
+chown root:caddy "$USERS_FILE"
+chmod 640 "$USERS_FILE"
+
+say "3/5  Caddyfile (load balancer over: $WEBS)"
+ADMIN_UPSTREAMS=""; SITE_UPSTREAMS=""
+for w in $WEBS; do
+    ADMIN_UPSTREAMS="$ADMIN_UPSTREAMS $w:$ADMIN_PORT"
+    SITE_UPSTREAMS="$SITE_UPSTREAMS $w:$SITE_PORT"
+done
+if [ "$SITE_READY" = 1 ]; then
+    SITE_BLOCK="reverse_proxy$SITE_UPSTREAMS {
+			lb_policy round_robin
+			health_uri /
+			health_interval 10s
+			fail_duration 30s
+		}"
+else
+    SITE_BLOCK='header Content-Type "text/plain; charset=utf-8"
+		respond "F1 simulator - the website is coming soon." 200'
+fi
+[ -f /etc/caddy/Caddyfile ] && [ ! -f /etc/caddy/Caddyfile.orig ] && cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.orig
+cat > /etc/caddy/Caddyfile <<EOF
+# F1 simulator - made by server/install-proxy.sh (written again every run: change the script, not this file)
+{
+	admin localhost:2019
+}
+
+$ADDRESSES {
+	tls internal
+
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		format json
+	}
+
+	# Admin panel of the infra team (read-only), web-01 + web-02, behind a login
+	redir /admin /admin/ 308
+	handle_path /admin/* {
+		basicauth {
+			import $USERS_FILE
+		}
+		reverse_proxy$ADMIN_UPSTREAMS {
+			lb_policy round_robin
+			health_uri /health
+			health_interval 10s
+			health_timeout 3s
+			fail_duration 30s
+		}
+	}
+
+	# Website of the dashboard group
+	handle {
+		$SITE_BLOCK
+	}
+}
+EOF
+install -d -o caddy -g caddy -m 750 /var/log/caddy
+caddy fmt --overwrite /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+systemctl enable caddy >/dev/null 2>&1
+systemctl restart caddy
+
+say "4/5  Suricata IDS"
+IFACE="$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')"
+IFACE="${IFACE:-ens3}"
+YAML=/etc/suricata/suricata.yaml
+if [ -f "$YAML" ]; then
+    sed -i -E "s|^(\s*HOME_NET:).*|\1 \"$HOME_NET\"|" "$YAML"
+    sed -i -E "0,/^(\s*-\s*interface:)\s*\S+/s//\1 $IFACE/" "$YAML"     # first interface = af-packet
+    sed -i -E "s|^(\s*community-id:)\s*false|\1 true|" "$YAML"
+fi
+[ -f /etc/default/suricata ] && sed -i -E "s|^IFACE=.*|IFACE=$IFACE|" /etc/default/suricata
+suricata-update -q >/dev/null 2>&1 || suricata-update || echo "suricata-update failed (no internet?) - Suricata runs with the rules it has"
+systemctl enable suricata >/dev/null 2>&1
+systemctl restart suricata
+cat > /etc/cron.daily/f1-suricata-update <<'EOF'
+#!/bin/sh
+suricata-update -q && systemctl reload suricata
+EOF
+chmod 755 /etc/cron.daily/f1-suricata-update
+
+say "5/5  Firewall"
+ufw default deny incoming >/dev/null
+ufw default allow outgoing >/dev/null
+ufw allow 443/tcp comment 'HTTPS' >/dev/null
+ufw allow 80/tcp comment 'HTTP -> HTTPS' >/dev/null
+ufw allow from "$ADMIN_NET" to any port 22 proto tcp comment 'Admins via VPC VPN' >/dev/null
+ufw allow from "$MGMT_NET" comment 'Mgmt tier (monitoring)' >/dev/null
+ufw --force enable >/dev/null
+systemctl enable --now fail2ban >/dev/null 2>&1 || true
+
+say "Check"
+sleep 3
+for w in $WEBS; do
+    if curl -fsS -m 3 "http://$w:$ADMIN_PORT/health" >/dev/null 2>&1; then
+        echo "$w:$ADMIN_PORT   admin panel reachable ($(curl -fsS -m 3 "http://$w:$ADMIN_PORT/health"))"
+    else
+        echo "$w:$ADMIN_PORT   NOT reachable - install-admin.sh on that server? ACL acl-app allows $ADMIN_PORT from the DMZ?"
+    fi
+done
+echo "Caddy:        $(systemctl is-active caddy)"
+echo "Suricata:     $(systemctl is-active suricata)  (interface $IFACE, alerts: /var/log/suricata/fast.log)"
+echo "Firewall:     $(ufw status 2>/dev/null | head -n 1)"
+echo "Open:         https://10.1.51.92/admin/   (accept the certificate warning once; login '$ADMIN_USER')"
