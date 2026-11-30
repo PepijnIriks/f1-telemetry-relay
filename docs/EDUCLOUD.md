@@ -1,134 +1,196 @@
-# Database server on Fontys Educloud
+# The setup on Fontys Educloud
 
-> **Our setup:** project **F1-Telemetry** in Educloud (CloudStack), network `f1-net` (10.1.1.0/24),
-> address **10.53.15.32** for everything (port forwarding):
->
-> | Port on 10.53.15.32 | Goes to | What |
-> |---|---|---|
-> | 5432 | `f1-db` (10.1.1.223) | PostgreSQL database |
-> | 22 | `f1-db` (10.1.1.223) | SSH to the database VM |
-> | 80 | `f1-web` (10.1.1.50), port 8000 | Demo website: **http://10.53.15.32** |
->
-> **10.53.15.32 is a Fontys-internal address: every PC (also the game PC) needs the Educloud VPN**
-> (OpenVPN Connect, profile `vpn.educloud.fontysict.nl`). eduroam alone is not enough.
+> **Project `S6-7 F1 Simulator` in Educloud (CloudStack).** Everything below is in that project.
+> The addresses 10.x and 145.220.72.237 are the ones of our setup; change them here when the setup changes.
 
-The relay stores everything in PostgreSQL on an Ubuntu VM in Fontys Educloud. This page sets that VM up
-from nothing. It takes about 15 minutes, most of it waiting.
+## Overview
 
 ```mermaid
-flowchart LR
-    G[Game PC<br/>start.bat] -- "PostgreSQL 5432, TLS" --> VM[(Educloud VM<br/>Ubuntu + PostgreSQL 16<br/>+ TimescaleDB)]
-    D[Dashboard group<br/>f1_reader] -- "5432, TLS, read only" --> VM
-    A[You] -- "SSH 22" --> VM
-    VM -- every night --> B[/var/backups/f1/]
+flowchart TB
+    rig[F1 rig / game PC<br/>collector] -- "L2TP/IPsec VPN<br/>145.220.72.237" --> lanvr
+    admin[Infra team laptop] -- "Educloud OpenVPN, then<br/>L2TP VPN 10.53.15.64" --> vpcvr
+    users[Users on the Fontys network] -- "HTTPS 443<br/>10.1.51.92" --> vpcvr
+    subgraph LAN [LAN 10.1.1.0/24 - isolated network]
+        lanvr[router 10.1.1.1<br/>VPN clients 10.1.2.x]
+        pglan[pg-01 second NIC<br/>10.1.1.20]
+    end
+    subgraph VPC [VPC F1-VPC 10.10.0.0/16]
+        vpcvr[VPC router<br/>VPN clients 10.20.0.x]
+        subgraph DMZ [DMZ 10.10.1.0/24]
+            caddy[caddy-01 10.10.1.10<br/>Caddy + Suricata]
+        end
+        subgraph APP [App 10.10.2.0/24]
+            web1[web-01 10.10.2.10:3000]
+            web2[web-02 10.10.2.11:3000]
+            pg[pg-01 10.10.2.20:5432]
+        end
+        subgraph MGMT [Mgmt 10.10.3.0/24]
+            mon[mon-01 10.10.3.20<br/>Prometheus / Loki / Grafana]
+        end
+    end
+    lanvr --> pglan --- pg
+    vpcvr --> caddy --> web1 & web2
+    web1 & web2 --> pg
+    mon -. scrapes / admin dashboard .-> pg
 ```
 
-## 1. Make the VM (Educloud portal)
-- **Template:** Ubuntu Server 24.04 (22.04 works too).
-- **Size:** at least 2 vCPU, 4 GB RAM. **Disk:** 64 GB or more (all data is kept; compressed it grows slowly).
-- **Network:** the VM needs an address the game PC can reach from the internet, with **port 5432** (PostgreSQL)
-  and **port 22** (SSH) allowed to it. If Educloud has its own firewall / security group or port forwarding
-  for the VM, open those two ports there.
-- Write down the VM's **address** (IP address or DNS name) and the username you log in with.
-- If Educloud turns VMs off after a while or has a lease time, set it so the VM stays on (or turn it on before
-  racing). When the VM is off nothing is lost: the relay keeps the data on the game PC and sends it later.
+| What | Where | Notes |
+|---|---|---|
+| **pg-01** | 10.10.2.20 (App tier) and **10.1.1.20** (LAN) | PostgreSQL, database `f1`. The game PC uses 10.1.1.20 |
+| web-01 / web-02 | 10.10.2.10 / 10.10.2.11, port 3000 | The dashboard group's website |
+| caddy-01 | 10.10.1.10 (DMZ) | HTTPS + load balancing to web-01/02, Suricata IDS |
+| mon-01 | 10.10.3.20 (Mgmt) | Monitoring and the admin dashboard ([ADMIN.md](ADMIN.md)) |
+| **VPN for the game PC** | **145.220.72.237** (public IP of LAN) | Remote access VPN (L2TP/IPsec); clients get 10.1.2.2-10.1.2.8 |
+| VPN for admins | 10.53.15.64 (VPC, Fontys-internal) | Remote access VPN; clients get 10.20.0.2-10.20.0.20. Needs the Educloud OpenVPN first |
+| Website | https://10.1.51.92 (VPC, Fontys-internal) | Port forward 443 -> caddy-01 |
 
-## 2. Log in to the VM
-On **your own PC** (PowerShell), with the address and username from step 1:
-```
-ssh <username>@<address of the VM>
-```
-Or use the console in the Educloud portal.
+VPN users (Network > VPN Users in Educloud) count for both VPNs. Give every person and the game PC their own
+user (the game PC: `f1rig`), so one can be removed without bothering the others.
 
-## 3. Run the setup script
-On **the Educloud VM** (the repository is private, so the download only works while it is public; otherwise
-copy the file with `scp` from a PC that has the code):
+## Who may talk to whom
+
+**Network ACLs of the VPC** (Network > VPC > F1-VPC > Network ACLs). Everything not listed is blocked.
+
+| Tier | In from | Ports |
+|---|---|---|
+| DMZ (`acl-dmz`) | everywhere | 443 (HTTPS to Caddy) |
+| | Mgmt tier | all |
+| | VPC VPN clients 10.20.0.0/24 | 22 (SSH) |
+| App (`acl-app`) | DMZ | 3000 (Caddy to the websites) |
+| | Mgmt tier | all |
+| | VPC VPN clients | 5432, 22 |
+| Mgmt (`acl-mgmt`) | VPC VPN clients | all |
+| | the whole VPC | 3100 (logs to Loki) |
+All tiers may send out (updates).
+
+**Public IP 145.220.72.237** (LAN): only the VPN ports UDP 500, 1701 and 4500 are open.
+
+**Firewall on pg-01 (ufw)**, set by `server/install-educloud.sh`: PostgreSQL only from the game PC's VPN
+(10.1.2.0/24), the App tier and the Mgmt tier; SSH only from the VPC VPN and the Mgmt tier.
+**PostgreSQL itself** (pg_hba) also checks per account: `f1_relay` only from the VPN clients, `f1_reader` from
+the VPN clients and the App tier, `f1_monitor` only from the Mgmt tier; always encrypted, always with a password.
+
+## pg-01 (database server)
+
+### 1. Second network card in LAN
+In Educloud: Instances > pg-01 > NICs > **Add network to instance**: network `LAN`, IP address `10.1.1.20`,
+not the default network. Then on **pg-01** (console in Educloud), one line at a time:
 ```
-wget https://raw.githubusercontent.com/PepijnIriks/f1-telemetry-relay/main/server/install-educloud.sh
+sudo tee /etc/netplan/60-lan.yaml > /dev/null <<'EOF'
+network:
+  version: 2
+  ethernets:
+    lan:
+      match:
+        macaddress: "<MAC address of the LAN NIC, see the NICs tab>"
+      dhcp4: false
+      addresses:
+        - 10.1.1.20/24
+      routes:
+        - to: 10.1.2.0/24
+          via: 10.1.1.1
+EOF
+sudo chmod 600 /etc/netplan/60-lan.yaml
+sudo netplan apply
+```
+The route makes answers to the game PC (VPN clients 10.1.2.x) go back through LAN. Without it they leave
+through the App tier and the connection hangs. Check with `ip route` (on **pg-01**): `10.1.2.0/24 via 10.1.1.1`.
+
+### 2. The setup script
+Copy `server/install-educloud.sh` to pg-01 and run it there. From **your own PC** with the VPC VPN on
+(the repository is private, so `wget` from GitHub does not work):
+```
+scp server\install-educloud.sh ubuntu@10.10.2.20:
+```
+Then on **pg-01**:
+```
 sudo bash install-educloud.sh
 ```
-The address in the login line it shows is the internet address of Fontys, which does not work: **replace it
-with 10.53.15.32** (the address in the Educloud portal under Network > Public IP addresses).
-It installs and sets up PostgreSQL 16 with TimescaleDB, the database `f1`, the login `f1_relay`, encrypted
-connections, the firewall and the nightly backup. At the end it shows a block like this:
+It installs and sets up PostgreSQL (with TimescaleDB when it is available for this Ubuntu), the database `f1`,
+the logins `f1_relay` (collector) and `f1_monitor` (admin dashboard), encrypted connections only, the firewall
+and the nightly backup. At the end it shows the two logins. The collector's line looks like:
 ```
-  postgresql://f1_relay:<long password>@<address>:5432/f1?sslmode=require
+  postgresql://f1_relay:<long password>@10.1.1.20:5432/f1?sslmode=require
 ```
-That line is the database login. Keep it secret: not in GitHub, a chat or an e-mail.
+Keep it secret: not in GitHub, a chat or an e-mail. Running the script again is safe (nothing is removed,
+the passwords stay the same):
 
-Running the script again is safe (nothing is removed, the password stays the same):
-
-| On **the Educloud VM** | |
+| On **pg-01** | |
 |---|---|
-| `sudo bash install-educloud.sh --show` | Show the login line again |
-| `sudo bash install-educloud.sh --new-password` | New password for `f1_relay` (then enter it again on every PC: `tools.bat` > 6) |
+| `sudo bash install-educloud.sh --show` | Show the logins again |
+| `sudo bash install-educloud.sh --new-password` | New passwords for `f1_relay` and `f1_monitor` (then enter the new one on the game PC: `tools.bat` > 6) |
 | `sudo bash install-educloud.sh` | Repair / update the setup |
 
-If the address in the login line is wrong (the script shows a warning when the VM's own address differs from
-its internet address), use the address you connect to in step 2 instead.
+## Game PC: VPN to the database
+Once per computer. On **the game PC**, PowerShell **as administrator**:
+```
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\PolicyAgent" -Name AssumeUDPEncapsulationContextOnSendRule -Value 2 -Type DWord
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\RasMan\Parameters" -Name NegotiateDH2048_AES256 -Value 1 -PropertyType DWord -Force
+Restart-Computer
+```
+(The first lets L2TP/IPsec work behind a router (NAT), the second lets Windows offer the stronger encryption
+the Educloud VPN router asks for. Without them you get error 809 or 789.)
 
-## 4. Link the game PC
-On **the game PC**: double-click `start.bat`. The first time it asks for the database login: paste the line
-from step 3 (right mouse click; you don't see it) and press Enter. It tests the connection and stores the login
-in the Windows Credential Manager. Later, or on another PC: `tools.bat` > 6.
+After the restart, PowerShell (normal), with the pre-shared key from Educloud (Network > Public IP addresses >
+145.220.72.237 > VPN) between **single quotes**:
+```
+Add-VpnConnection -Name "F1-EduCloud-LAN" -ServerAddress 145.220.72.237 -TunnelType L2tp -L2tpPsk '<pre-shared key>' -AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -RememberCredential -Force
+Add-VpnConnectionRoute -ConnectionName "F1-EduCloud-LAN" -DestinationPrefix 10.1.1.0/24
+```
+Connect once by hand (Windows Settings > Network & Internet > VPN > F1-EduCloud-LAN > Connect) with the VPN user
+of the game PC (`f1rig`), so Windows remembers it. From then on `start.bat` connects it by itself
+(`VPN_NAME=F1-EduCloud-LAN` in `config/config.env`). Check (PowerShell):
+```
+Test-NetConnection 10.1.1.20 -Port 5432
+```
+`TcpTestSucceeded : True` = the database can be reached. Split tunneling keeps the rest of the internet on
+the normal connection.
 
-The relay window then says `[DB] Connected to <address> - tables ready, data is being stored`.
-
-## 5. Give the dashboard group access
-On **the game PC**: `tools.bat` > 7 makes the read-only account `f1_reader` and shows its login. Send it to
-them privately. What they can find in the database is in [DATA.md](DATA.md).
-
-## Demo website (second VM)
-`server/install-web.sh` sets up the VM `f1-web`: the relay's website in demo mode, for everyone with the VPN on
-**http://10.53.15.32**. Live/Raw show a fake game that drives laps all the time (nothing of it is stored);
-Races/Leaderboard show the real races from `f1-db`; stored races can't be changed there.
-- The code comes from GitHub with a **read-only deploy key** of that VM (repo > Settings > Deploy keys).
-- The database login is not typed in: on **the Educloud VM (f1-db)**, as root, run once
-  `curl -s --upload-file /root/f1-database-login.txt 10.1.1.50/`
-- On **the Educloud VM (f1-web)**, as root: `f1-update` gets the newest code;
-  `systemctl status f1-demo-web` and `journalctl -u f1-demo-web -n 50` show how it runs.
+| Problem | Cause / what to do |
+|---|---|
+| Stays on "Connecting", then **809** | No answer from 145.220.72.237: the network blocks IPsec (UDP 500/4500), or the first registry key is missing (restart after setting it). Try a phone hotspot to see whether it is the network |
+| **789** ("security layer ... initial negotiations") | Pre-shared key wrong (copy it again, single quotes), or the second registry key is missing |
+| **691** | VPN username or password wrong (Network > VPN Users in Educloud) |
+| Connected, but no internet | Split tunneling off: `Set-VpnConnection -Name "F1-EduCloud-LAN" -SplitTunneling $true` |
+| Connected, but `Test-NetConnection 10.1.1.20 -Port 5432` fails | Route missing: the `Add-VpnConnectionRoute` line above; on pg-01 check `ip route` and `sudo ufw status` |
+| Collector says `Server unreachable (time-out)` | The VPN is not connected. Nothing is lost: the data waits in `data\spool` |
 
 ## Every day: nothing to do
-The VM is always on and the relay connects by itself. Useful commands, all on **the Educloud VM**:
+pg-01 is always on and the collector connects by itself. Useful commands, all on **pg-01**:
 
 | | |
 |---|---|
 | `sudo f1-backup` | Make a backup now (also happens every night at 04:15) |
 | `sudo ls -lh /var/backups/f1` | List the backups (the last 14 days are kept) |
 | `df -h /var/lib/postgresql` | Free disk space |
-| `sudo systemctl status postgresql@16-main` | Is PostgreSQL running? |
-| `sudo tail -n 50 /var/log/postgresql/postgresql-16-main.log` | Last lines of the database log (who connected, errors) |
+| `sudo systemctl status postgresql` | Is PostgreSQL running? |
+| `sudo -u postgres psql -d f1 -c "SELECT updated_at, info FROM f1_status"` | Heartbeat of the collector: is data coming in? |
 | `sudo ufw status` | Firewall rules |
 | `sudo apt update` then `sudo apt upgrade -y` | Updates (Ubuntu also installs security updates by itself) |
 
 ## A backup on another computer
-The nightly backups are on the VM itself. To keep a copy somewhere else, on **your own PC** (PowerShell):
+The nightly backups are on pg-01 itself. To keep a copy somewhere else, on **your own PC** (PowerShell, VPC VPN on):
 ```
-scp <username>@<address of the VM>:/var/backups/f1/<file name>.dump .
+scp ubuntu@10.10.2.20:/var/backups/f1/<file name>.dump .
 ```
-(First, on **the Educloud VM**, `sudo ls /var/backups/f1` shows the file names. If `scp` says "Permission denied",
-run `sudo chmod 755 /var/backups/f1` and `sudo chmod 644 /var/backups/f1/*.dump` on the VM first.)
-Or use `tools.bat` > 2 on the game PC for a CSV export of every table.
+(First, on **pg-01**, `sudo ls /var/backups/f1` shows the file names. If `scp` says "Permission denied",
+run `sudo chmod 755 /var/backups/f1` and `sudo chmod 644 /var/backups/f1/*.dump` on pg-01 first.)
 
-To put a backup back (on **the Educloud VM**; this adds the tables to the empty database `f1`):
+To put a backup back (on **pg-01**; this adds the tables to the empty database `f1`):
 ```
 sudo -u postgres pg_restore --dbname=f1 --no-owner --role=f1_relay /var/backups/f1/<file name>.dump
 ```
 
-## Something does not work
-
-| Message on the game PC | What to check |
-|---|---|
-| `Server unreachable (time-out)` | Is the VM on? Is port 5432 open in Educloud? On the VM: `sudo ufw status` must show `5432/tcp ALLOW` |
-| `wrong password or username` | Login line copied completely? Show it on the VM (`--show`) and enter it again with `tools.bat` > 6 |
-| `Server name not found` | The address in the login line: use the IP address instead of the name |
-| `no pg_hba.conf entry` | Run `sudo bash install-educloud.sh` on the VM again |
-| Data waits on the PC (`data\spool`) | Nothing is lost: it is sent as soon as the VM can be reached again |
-
 ## Security in short
-- Only SSH (22) and PostgreSQL (5432) are open on the VM (ufw); fail2ban blocks SSH password guessing.
-- PostgreSQL only accepts **encrypted** connections from outside, only for `f1_relay` and `f1_reader`, only to
-  the database `f1`, only with a password (scram-sha-256). The superuser `postgres` only works on the VM itself.
-- `f1_relay` can make and fill tables (and the read-only account), but cannot change server settings.
-- No password is in the code or on GitHub: on the VM in `/root/f1-database-login.txt` (only root can read it),
-  on each PC in the Windows Credential Manager.
+- **Only through a VPN:** the database has no address on the internet. The game PC reaches it through the
+  Educloud VPN (L2TP/IPsec: encrypted, pre-shared key + its own VPN user); admins through the Educloud OpenVPN
+  plus the VPC VPN.
+- **Layers of firewalls:** Educloud firewall on the public IP (only the VPN ports), network ACLs between the VPC
+  tiers, ufw on pg-01, and PostgreSQL's own access rules per account and network.
+- **Least privilege:** `f1_relay` can make and fill tables but not change server settings; `f1_reader` and
+  `f1_monitor` can only read. The superuser `postgres` only works on pg-01 itself.
+- **Encrypted connections only** (TLS 1.2+) for PostgreSQL, passwords stored as scram-sha-256.
+- **No passwords in the code or on GitHub:** on pg-01 in `/root/f1-*-login.txt` (only root can read them), on
+  the game PC in the Windows Credential Manager.
+- **Nothing gets lost:** data waits on the game PC when the database can't be reached; nightly backups on pg-01.
+- Default passwords of new VMs (`ubuntu/ubuntu`) must be changed right away (`passwd`).

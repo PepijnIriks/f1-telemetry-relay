@@ -110,7 +110,7 @@ def main():
             print("  Kept.")
             return 0
     print()
-    print("  On the Educloud VM, show the login line with:   sudo bash install-educloud.sh --show")
+    print("  On pg-01 (Educloud), show the login line with:   sudo bash install-educloud.sh --show")
     print("  It starts with postgresql://f1_relay:...")
     print()
     print("  Paste the whole line here (right mouse click pastes; you will not see it), then press Enter.")
@@ -118,7 +118,7 @@ def main():
     url = normalise(getpass.getpass("  Login line: "))
     if not url:
         print()
-        host = ask("  Address of the VM (IP address or name)")
+        host = ask("  Address of pg-01 (through the VPN)", "10.1.1.20")
         if not host:
             print("  Nothing entered: nothing changed.")
             return 1
