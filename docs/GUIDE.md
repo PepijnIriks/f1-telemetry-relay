@@ -131,7 +131,7 @@ real number every 10 minutes (`[DB] Storage: ... compressed 6.2x (saves ... GB)`
 - **Nothing is ever thrown away:** every packet is stored, so all data can be found later.
 - **Compressed:** after the compression (`tools.bat` > 3) the packets take far less space on pg-01's disk.
 - **Warning before it is full:** a full disk stops PostgreSQL. When the database passes `DB_WARN_GB`
-  (default 45), the black window shows a warning, so pg-01's disk can be made bigger in Educloud in time.
+  (default 35), the black window shows a warning, so pg-01's disk can be made bigger in Educloud in time.
   Set `DB_STORAGE_GB` to the size of pg-01's disk.
 - The size is printed every 10 minutes in the black window (`[DB] Storage: ...`) and is in the heartbeat.
 - **Backups:** every night at 04:15 pg-01 writes a full backup to `/var/backups/f1` (the last 14 days are kept).
