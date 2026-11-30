@@ -1,15 +1,15 @@
 @echo off
-REM F1 telemetry relay - double-click to start.
+REM F1 telemetry collector - double-click to start.
 REM The first time on a computer it installs what is needed (Python, the Python packages)
 REM and asks for the database login (stored in the Windows Credential Manager, never in a file).
-REM After that it just starts the relay, the website and the driver window.
-REM   start.bat            normal: game data is shown live and stored in the database on Educloud
-REM   start.bat demo       demo with a fake game, NOTHING is stored (demo.bat does this)
-REM   start.bat simulate   fake game whose data IS stored (for testing)
+REM After that it connects the Educloud VPN and starts the collector and the driver window.
+REM   start.bat            normal: all game data is stored in the database on Educloud (pg-01)
+REM   start.bat test       test the whole chain without the game: a fake game drives laps and its data IS
+REM                        stored, with driver name TEST (so the dashboard group can leave it out)
 setlocal
 cd /d "%~dp0"
 set MODE=%~1
-title F1 Telemetry Relay %MODE%
+title F1 Telemetry Collector %MODE%
 set PYTHONPYCACHEPREFIX=%~dp0data\pycache
 
 REM ---- 1. Python 3.10 or newer (the Microsoft Store placeholder "python" does not count)
@@ -45,29 +45,44 @@ call .venv\Scripts\activate.bat
 
 REM ---- 3. Files of older versions (spool, exports, zips, logs) move into the folder data
 python src\paths.py
-REM The Azure firewall task of older versions is not needed anymore (the database is on Educloud now)
-schtasks /Query /TN "F1 relay - Azure firewall" >nul 2>nul && schtasks /Delete /F /TN "F1 relay - Azure firewall" >nul 2>nul
 
-REM ---- 4. Demo: fake game + relay that stores nothing
-if /i not "%MODE%"=="demo" goto login
-start "F1 demo - fake game" /min cmd /c "timeout /t 4 /nobreak >nul & python src\simulate.py"
-start "" pythonw src\driver_menu.py
-python src\relay.py --demo --driver Demo
-pause
-exit /b 0
-
-REM ---- 5. Database login from the Windows Credential Manager (the first time on a computer: ask for it)
-:login
+REM ---- 4. Database login from the Windows Credential Manager (the first time on a computer: ask for it)
 python src\secrets_store.py --check
 if errorlevel 1 python src\setup_database.py
 
-if /i "%MODE%"=="simulate" start "F1 simulation" cmd /k python src\simulate.py
+REM ---- 5. The Educloud VPN (the database pg-01 is only reachable through it). Name: VPN_NAME in config\config.env
+set VPN=
+for /f "tokens=1,* delims==" %%a in ('findstr /r /c:"^VPN_NAME=" config\config.env') do set VPN=%%b
+if not defined VPN goto vpn_done
+rasdial > "%TEMP%\f1vpn.txt" 2>nul
+findstr /i /c:"%VPN%" "%TEMP%\f1vpn.txt" >nul 2>nul
+if not errorlevel 1 goto vpn_on
+echo Connecting the VPN "%VPN%"...
+rasdial "%VPN%"
+if errorlevel 1 goto vpn_failed
+:vpn_on
+echo [VPN] "%VPN%" is connected.
+goto vpn_done
+:vpn_failed
+echo.
+echo [VPN] "%VPN%" could not be connected (see the error number above; docs\EDUCLOUD.md explains them).
+echo       The collector starts anyway: game data waits on this PC and is sent when the VPN works again.
+echo       Connect it by hand: Windows Settings ^> Network ^& Internet ^> VPN ^> %VPN% ^> Connect.
+echo.
+:vpn_done
 
-REM The small "F1 driver" window (click a name to change driver). Turn off with DRIVER_MENU=0 in config\config.env
+REM ---- 6. Test without the game: a fake game whose data is stored with driver TEST
+set DRIVER_ARG=
+if /i not "%MODE%"=="test" goto driver_window
+start "F1 test - fake game" /min cmd /c "timeout /t 4 /nobreak >nul & python src\simulate.py --fast 4"
+set DRIVER_ARG=--driver TEST
+
+REM ---- 7. The small "F1 driver" window (click a name to change driver). Turn off with DRIVER_MENU=0 in config\config.env
+:driver_window
 findstr /r /c:"^DRIVER_MENU=0" config\config.env >nul 2>nul
 if errorlevel 1 start "" pythonw src\driver_menu.py
 
-python src\relay.py
+python src\collector.py %DRIVER_ARG%
 pause
 exit /b 0
 

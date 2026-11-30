@@ -1,17 +1,17 @@
 @echo off
-REM F1 telemetry relay - tools: everything besides starting the relay, in one menu.
+REM F1 telemetry collector - tools: everything besides starting the collector, in one menu.
 setlocal
 if "%~1"==":github" goto gs_copy
 cd /d "%~dp0"
-title F1 relay - tools
+title F1 collector - tools
 set PYTHONPYCACHEPREFIX=%~dp0data\pycache
 set PY=.venv\Scripts\python.exe
 
 :menu
 cls
 echo.
-echo   F1 telemetry relay - tools
-echo   ==========================
+echo   F1 telemetry collector - tools
+echo   ==============================
 echo.
 echo   Database
 echo     1  What is in the database (tables, rows, size)
@@ -21,7 +21,7 @@ echo     4  Remove the old uncompressed copy (after 3, checks again first)
 echo     5  Cancel an unfinished compression (never touches your data)
 echo.
 echo   Access
-echo     6  Database login of this PC (address of the Educloud VM, password)
+echo     6  Database login of this PC (pg-01 on Educloud, password)
 echo     7  Read-only account for the dashboard group
 echo.
 echo   Code
@@ -76,7 +76,7 @@ copy /y "%~f0" "%TEMP%\f1-relay-sync.bat" >nul
 "%TEMP%\f1-relay-sync.bat" :github "%~dp0"
 :gs_copy
 cd /d "%~2"
-title F1 relay - GitHub
+title F1 collector - GitHub
 set REPO=https://github.com/PepijnIriks/f1-telemetry-relay.git
 where git >nul 2>nul
 if errorlevel 1 goto gs_nogit
