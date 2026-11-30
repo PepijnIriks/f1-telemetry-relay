@@ -56,7 +56,7 @@ WANT="network:
   ethernets:
     lan0:
       match:
-        macaddress: \"$LAN_MAC\"
+        macaddress: $LAN_MAC
       set-name: lan0
       addresses: [$LAN_IP/24]
       routes:

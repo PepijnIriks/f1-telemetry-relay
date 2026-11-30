@@ -206,7 +206,7 @@ No website runs yet; only the admin panel of the infra team. Everything goes thr
 
 **caddy-01, once, in the Educloud console** (the LAN card needs an address before SSH works; one line):
 ```
-sudo sh -c 'printf "network:\n  version: 2\n  ethernets:\n    lan0:\n      match:\n        macaddress: \"02:01:08:59:00:0d\"\n      set-name: lan0\n      addresses: [10.1.1.10/24]\n      routes:\n        - to: default\n          via: 10.1.1.1\n          on-link: true\n          table: 101\n        - to: 10.1.1.0/24\n          scope: link\n          table: 101\n      routing-policy:\n        - from: 10.1.1.10\n          table: 101\n" > /etc/netplan/60-lan.yaml && chmod 600 /etc/netplan/60-lan.yaml && netplan apply'
+sudo sh -c 'printf "network:\n  version: 2\n  ethernets:\n    lan0:\n      match:\n        macaddress: 02:01:08:59:00:0d\n      set-name: lan0\n      addresses: [10.1.1.10/24]\n      routes:\n        - to: default\n          via: 10.1.1.1\n          on-link: true\n          table: 101\n        - to: 10.1.1.0/24\n          scope: link\n          table: 101\n      routing-policy:\n        - from: 10.1.1.10\n          table: 101\n" > /etc/netplan/60-lan.yaml && chmod 600 /etc/netplan/60-lan.yaml && netplan apply'
 ```
 Table 101 sends every answer from 10.1.1.10 back through the LAN router, so visitors from the internet and
 the VPN get their answers the way they came in (otherwise they would leave through the VPC and get lost).
