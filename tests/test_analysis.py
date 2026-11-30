@@ -1,8 +1,5 @@
-"""Pure calculations: corners, lap traces, consistency, pit advice, replay merging and the corner comparison."""
+"""Pure calculations the collector stores per lap: corner times and lap traces."""
 import corners
-import insights
-from legacy import merge_samples
-from run_tools import summarise_run
 
 BARCELONA = 4
 
@@ -58,39 +55,3 @@ def test_lap_trace_every_two_metres():
     assert t["step"] == 2.0
     assert len(t["speed"]) == 4675 // 2 + 1
     assert t["time"] == sorted(t["time"])                   # time only goes up during a lap
-
-
-def test_consistency_score():
-    assert insights.consistency([90000, 90000]) is None    # fewer than 3 laps
-    score, spread, used = insights.consistency([90000, 90000, 90000])
-    assert (score, spread, used) == (100, 0, 3)
-    score, _s, used = insights.consistency([90000, 90900, 89100, 120000])   # spin lap is left out
-    assert used == 3 and 80 <= score < 100
-
-
-def test_pit_advice():
-    laps = [{"lap": i, "time": 90000, "invalid": False, "wear": [10 * i] * 4} for i in range(1, 8)]
-    assert insights.pit_advice(laps).startswith("Pit window from lap 6")
-    fresh = [{"lap": i, "time": 90000, "invalid": False, "wear": [5] * 4} for i in range(1, 4)]
-    assert insights.pit_advice(fresh).startswith("No pit stop needed")
-
-
-def test_merge_samples_takes_latest_telemetry_before_each_lap_sample():
-    lap_rows = [(1, 1, 10.0, 100, False), (3, 1, 20.0, 200, False), (5, 1, 30.0, 300, True)]
-    tel_rows = [(0, 100, 1.0, 0.0), (2, 150, 0.5, 0.2), (4, 90, 0.0, 1.0)]
-    out = merge_samples(lap_rows, tel_rows)
-    assert out == {1: [(10.0, 100, 100, 1.0, 0.0), (20.0, 200, 150, 0.5, 0.2)]}   # pit sample left out
-
-
-def test_summarise_run_best_lap_and_best_per_corner():
-    # (lap, corner, idx, apex, time, entry, min, exit, brake, gas, lap_ms, invalid)
-    rows = [(1, "T1", 0, 100, 3000, 250, 90, 200, 80, 40, 80000, False),
-            (1, "T2", 1, 500, 4000, 250, 90, 200, 80, 40, 80000, False),
-            (2, "T1", 0, 100, 2900, 250, 90, 200, 80, 40, 81000, False),
-            (2, "T2", 1, 500, 4200, 250, 90, 200, 80, 40, 81000, False),
-            (3, "T1", 0, 100, 2000, 250, 90, 200, 80, 40, 70000, True)]   # invalid lap never counts
-    best = summarise_run(rows, "best")
-    assert best["lap"] == 1 and best["lap_time"] == 80000 and best["corner_total"] == 7000
-    ideal = summarise_run(rows, "ideal")
-    assert ideal["corners"]["T1"]["time"] == 2900 and ideal["corners"]["T2"]["time"] == 4000
-    assert ideal["corner_total"] == 6900

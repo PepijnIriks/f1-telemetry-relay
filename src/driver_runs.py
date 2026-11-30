@@ -1,10 +1,12 @@
 """
 One run per driver: changing the driver name closes the current run (it stays in the database)
 and starts a new one, even if the game session simply continues. Also the driver menu in the black window.
+The driver can be changed in three places: the small "F1 driver" window, a number in the black window, or
+POST /api/driver on http://127.0.0.1:8000 (local_api.py).
 """
 import time
 
-from shared import DRIVERS, cornerbuf, carry_from, events, events_dirty, lapstate, live, live_dirty, loop_ref, runs, sess, state
+from shared import DRIVERS, car, cornerbuf, carry_from, lapstate, loop_ref, runs, sess, state
 
 
 def new_run(uid, now, carry=None):
@@ -18,10 +20,29 @@ def new_run(uid, now, carry=None):
     if carry and carry in lapstate:
         prev = lapstate[carry]
         # The lap that is in progress during the switch was driven by two people: it never counts.
-        mid_lap = live.get("lap", {}).get("cur", 0) > 0
-        lapstate[run_id] = {"last_ms": prev["last_ms"], "s1": 0, "s2": 0, "invalid": mid_lap, "laps": []}
+        mid_lap = car.get("lap_cur_ms", 0) > 0
+        lapstate[run_id] = {"last_ms": prev["last_ms"], "s1": 0, "s2": 0, "invalid": mid_lap, "laps": 0}
     cornerbuf.pop(carry, None)
     return run_id
+
+
+def queue_run_updates():
+    """Sends the overview of every run that changed (driver, track, session type, packets, last seen) to the
+    database writer: one row per run in f1_sessions. Runs every 2 seconds in the collector and once more when
+    it stops, so the overview always matches the stored packets."""
+    from shared import db_queue
+    for run_id, m in list(sess.items()):
+        if m["dirty"]:
+            m["dirty"] = False
+            db_queue.put(("meta", run_id, dict(m)))
+
+
+async def run_updates_loop(interval=2.0):
+    import asyncio
+    while True:
+        await asyncio.sleep(interval)
+        if state["db"]["enabled"]:
+            queue_run_updates()
 
 
 def switch_driver(name, now):
@@ -40,16 +61,12 @@ def switch_driver(name, now):
         print(f"[DRIVER] Current run now belongs to {name}")
     else:
         meta["dirty"] = True           # last write of the old run
-        laps = len(lapstate.get(run_id, {}).get("laps", []))
+        laps = lapstate.get(run_id, {}).get("laps", 0)
         runs.pop(uid, None)            # the new run starts with the next packet of the game
         carry_from[uid] = run_id
         cornerbuf.pop(run_id, None)
         print(f"[DRIVER] {old_name} -> {name or '(empty)'}: run of {old_name} saved "
               f"({laps} lap(s)), a new run for {name or '(empty)'} starts with the next game data")
-    events.insert(0, {"t": now, "text": f"Driver: {name or '(empty)'}" + (f" (was {old_name})" if old_name else "")})
-    del events[40:]
-    events_dirty[0] = True
-    live_dirty[0] = True
 
 
 def console_menu():

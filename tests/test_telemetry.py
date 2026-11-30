@@ -1,5 +1,5 @@
-"""The whole 'game data in' path without a database: recorded packets go through the relay's UDP handler
-exactly like real game packets, and we check what it hands to the database writer and the website."""
+"""The whole 'game data in' path without a database: recorded packets go through the collector's UDP handler
+exactly like real game packets, and we check what it hands to the database writer."""
 import queue
 
 import pytest
@@ -11,14 +11,12 @@ import telemetry
 
 @pytest.fixture()
 def relay(monkeypatch):
-    """A clean relay state for every test."""
-    for d in (shared.sess, shared.lapstate, shared.runs, shared.carry_from, shared.cornerbuf):
+    """A clean collector state for every test."""
+    for d in (shared.sess, shared.lapstate, shared.runs, shared.carry_from, shared.cornerbuf, shared.session_info):
         d.clear()
-    shared.live.clear()
-    shared.live.update({"session": {}, "lap": {}})
+    shared.car.update({"speed": 0, "throttle": 0.0, "brake": 0.0, "lap_cur_ms": 0})
     monkeypatch.setitem(shared.state["db"], "enabled", True)
     monkeypatch.setitem(shared.state, "driver", "Pepijn")
-    monkeypatch.setattr(shared.POWER, "race", lambda *a, **k: None)
     while not shared.db_queue.empty():
         shared.db_queue.get_nowait()
     yield shared
@@ -50,14 +48,33 @@ def test_every_packet_goes_to_the_database(relay, packets):
     assert {p[1] for p in pkts} == {"Pepijn"}              # with the driver's name
 
 
-def test_live_view_is_filled(relay, packets):
+def test_session_and_car_are_read(relay, packets):
     feed(packets)
-    live = shared.live
-    assert live["session"]["track"] == "Barcelona"
-    assert 0 <= live["speed"] <= 360
-    assert 0 <= live["throttle"] <= 1 and 0 <= live["brake"] <= 1
-    assert live["lap"]["num"] >= 1
-    assert len(shared.grid_state) == 20                    # the simulator drives a field of 20 cars
+    assert shared.session_info["track"] == "Barcelona"
+    assert 0 <= shared.car["speed"] <= 360
+    assert 0 <= shared.car["throttle"] <= 1 and 0 <= shared.car["brake"] <= 1
+    meta = next(iter(shared.sess.values()))
+    assert meta["track"] == 4 and meta["packets"] == len(packets)   # run overview for f1_sessions
+
+
+def test_run_overview_goes_to_the_database(relay, packets):
+    feed(packets)
+    driver_runs.queue_run_updates()
+    metas = [m for m in drain() if m[0] == "meta"]
+    assert len(metas) == 1                                  # one run ...
+    run_id, meta = metas[0][1], metas[0][2]
+    assert meta["driver"] == "Pepijn" and meta["track"] == 4 and meta["packets"] == len(packets)
+    driver_runs.queue_run_updates()
+    assert not [m for m in drain() if m[0] == "meta"]       # ... and only sent again when it changed
+
+
+def test_status_heartbeat(relay, packets):
+    import status
+    feed(packets)
+    info = status.info({"packets_today": 1})
+    assert info["packets_this_run"] >= len(packets)
+    assert info["driver"] == "Pepijn" and info["track"] == "Barcelona"
+    assert info["collector_version"] == shared.VERSION and info["packets_today"] == 1
 
 
 def test_laps_are_completed_with_sectors(relay, packets):

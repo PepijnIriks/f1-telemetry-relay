@@ -1,8 +1,8 @@
 """
 Small "F1 driver" window on the PC to change the driver with one click.
 
-start.bat opens it next to the relay. It talks to the relay (http://127.0.0.1:8000), so it shows
-the same names as the website. Click a name = that person drives now (new run). Type a new name
+start.bat opens it next to the collector. It talks to the collector on this PC (http://127.0.0.1:8000,
+see local_api.py). Click a name = that person drives now (new run). Type a new name
 and press Enter (or "Add") to add someone. Right-click a name to remove it from the list.
 "Always on top" keeps the window above the game (works with the game in windowed / borderless mode).
 """
@@ -19,17 +19,18 @@ from paths import read_config  # noqa: E402
 
 
 def http_port():
-    return read_config().get("HTTP_PORT", "8000").strip() or "8000"
+    cfg = read_config()
+    return (cfg.get("API_PORT") or cfg.get("HTTP_PORT") or "8000").strip() or "8000"
 
 
-# 127.0.0.1 and not "localhost": on Windows "localhost" first tries IPv6, which the relay does not
+# 127.0.0.1 and not "localhost": on Windows "localhost" first tries IPv6, which the collector does not
 # listen on, and that costs about 2 seconds per request (that made the window laggy).
 API = f"http://127.0.0.1:{http_port()}/api/driver"
 BG, PANEL, LINE, TEXT, DIM, ACCENT = "#121214", "#1f1f24", "#3b3b44", "#e7e7ea", "#9a9aa4", "#a35fb3"
 
 
-# Never use a proxy for the relay on this same PC. Windows proxy settings (school, VPN, tools) are
-# otherwise also applied to 127.0.0.1, and then the window can't reach the relay at all.
+# Never use a proxy for the collector on this same PC. Windows proxy settings (school, VPN, tools) are
+# otherwise also applied to 127.0.0.1, and then the window can't reach the collector at all.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -50,7 +51,7 @@ class Menu:
         self.top = tk.BooleanVar(value=True)
         root.attributes("-topmost", True)
 
-        self.now = tk.Label(root, text="relay not running", bg=BG, fg=DIM, font=("Segoe UI", 10))
+        self.now = tk.Label(root, text="collector not running", bg=BG, fg=DIM, font=("Segoe UI", 10))
         self.now.pack(fill="x", padx=10, pady=(10, 4))
         self.box = tk.Frame(root, bg=BG)
         self.box.pack(fill="both", expand=True, padx=10)
@@ -105,13 +106,13 @@ class Menu:
             self.done.put(r)
 
     def poll(self):
-        """Every 50 ms: show answers from the relay; every second: ask for the current state."""
+        """Every 50 ms: show answers from the collector; every second: ask for the current state."""
         try:
             while True:
                 r = self.done.get_nowait()
                 if "error" in r:
                     self.shown = None
-                    self.now.config(text="relay not reachable (start start.bat)", fg=DIM)
+                    self.now.config(text="collector not reachable (start start.bat)", fg=DIM)
                     if r["error"] != self.last_error:
                         self.last_error = r["error"]
                         print(f"[F1 driver] {API}: {r['error']}", flush=True)
@@ -133,7 +134,7 @@ class Menu:
         names = list(self.shown[1]) if self.shown else []
         if name.lower() not in (n.lower() for n in names):
             names.append(name)
-        self.draw(name, names)                           # show it right away, the relay follows
+        self.draw(name, names)                           # show it right away, the collector follows
         self.todo.put({"driver": name})
 
     def add(self):

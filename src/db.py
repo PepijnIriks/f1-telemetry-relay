@@ -1,22 +1,21 @@
 """
-Everything with the database on the Educloud VM: the login (Windows Credential Manager), the tables, the background writer that sends
-packets, laps, corners and lap traces in batches (the live view never waits for it), the safety net that keeps
-unsent data on this PC (spool), the storage check, the status row for the other group and small query helpers.
+Everything with the database (pg-01 on Educloud, reached through the Educloud VPN): the login (Windows
+Credential Manager), the tables, the background writer that sends packets, laps, corners and lap traces in
+batches (receiving game data never waits for it), the safety net that keeps unsent data on this PC (spool),
+the storage check and the heartbeat row for the infra team (status.py).
 """
-import asyncio
 import queue
 import sys
 import threading
 import time
 from urllib.parse import urlparse
 
-import insights
 import secrets_store
 import spool
+import status
 import storage
-from f1_format import TRACKS
 from schema import CORNER_INSERT, DDL, TRACE_INSERT
-from shared import CFG, DEMO, POWER, db_queue, fmt_ms, live, records, ref_wanted, refs, state
+from shared import CFG, db_queue, state
 
 
 schema_lock = threading.Lock()
@@ -38,7 +37,6 @@ def load_database_url():
         print(f"[SECRETS] Database login read from {where}", flush=True)
     elif err:
         print(f"[SECRETS] {err}", flush=True)
-    POWER.set_host(db_host())
 
 
 def db_connect():
@@ -62,7 +60,8 @@ def friendly_db_error(e):
     if "password authentication failed" in low:
         return "Wrong password or username in the database login (tools.bat > Database login)"
     if "timeout" in low or "timed out" in low:
-        return "Server unreachable (time-out): is the Educloud VM on, and is port 5432 open? Check the internet too"
+        return ("Server unreachable (time-out): is the Educloud VPN connected (F1-EduCloud-LAN)? "
+                "Is pg-01 on? Check the internet too")
     if "no pg_hba.conf" in low:
         return "Access denied by the server: wrong user/database, or the connection is not encrypted (sslmode=require)"
     if "could not translate host" in low or "name or service not known" in low:
@@ -89,8 +88,8 @@ def storage_check(conn):
         print("[DB] Tip: the raw packets are not compressed yet. Close the relay and run tools.bat > "
               "Compress the database once: the same data then takes much less space.", flush=True)
     if warn_gb > 0 and db_size > warn_gb * gb:
-        msg = (f"Database is {db_size / gb:.1f} GB, above the warning level of {warn_gb:g} GB. Make the storage "
-               "bigger in the Educloud portal (the VM's disk) before it is full, or nothing new can be stored.")
+        msg = (f"Database is {db_size / gb:.1f} GB, above the warning level of {warn_gb:g} GB. Make the disk of "
+               "pg-01 bigger in the Educloud portal before it is full, or nothing new can be stored.")
         state["db"]["warning"] = msg
         print(f"[DB] WARNING: {msg}", flush=True)
     else:
@@ -150,15 +149,13 @@ def write_batch(cur, b):
 
 
 def drain_queue():
-    """Moves everything from the UDP thread's queue into `pending` (in demo mode: throws it away)."""
+    """Moves everything from the UDP thread's queue into `pending`."""
     with pending_lock:
         while True:
             try:
                 msg = db_queue.get_nowait()
             except queue.Empty:
                 return
-            if DEMO:
-                continue
             kind = msg[0]
             if kind == "pkt":
                 pending["pkts"].append(msg[1])
@@ -187,7 +184,7 @@ def spool_everything(reason="relay is closing"):
     if not spool.is_empty(b):
         spool.save(b)
         print(f"[DB] {reason}: {len(b['pkts']):,} packets not in the database yet are saved on this PC (folder data\\spool) "
-              "and sent to the database the next time the relay connects.", flush=True)
+              "and sent to the database the next time the collector connects.", flush=True)
 
 
 def db_worker():
@@ -219,11 +216,10 @@ def db_worker():
         if key != last_report:
             last_report = key
             if ok:
-                print(f"[DB] Connected to {db_host()} - " + ("DEMO MODE: only reading, nothing is stored" if DEMO
-                                                             else "tables ready, data is being stored"))
+                print(f"[DB] Connected to {db_host()} - tables ready, data is being stored", flush=True)
             else:
-                print(f"[DB] ERROR at {db_host()}: {err}")
-                print("[DB] The relay keeps retrying; data waits on this PC meanwhile, nothing is lost.")
+                print(f"[DB] ERROR at {db_host()}: {err}", flush=True)
+                print("[DB] The collector keeps retrying; data waits on this PC meanwhile, nothing is lost.", flush=True)
 
     def close():
         nonlocal conn
@@ -238,13 +234,7 @@ def db_worker():
         drain_queue()
         now = time.time()
 
-        if not POWER.db_ready():
-            if conn is not None:
-                close()
-            state["db"]["connected"] = False
-            state["db"]["error"] = POWER.not_ready_text()
-            last_report = None
-        elif conn is None or conn.closed:
+        if conn is None or conn.closed:
             conn = None
             if now - last_try >= 3:
                 last_try = now
@@ -253,12 +243,7 @@ def db_worker():
                     ensure_schema(conn)
                     report(True)
                     last_storage = 0.0         # check the storage right after (re)connecting
-                    try:
-                        with conn, conn.cursor() as cur:
-                            records["pb"], records["track"] = insights.driver_bests(cur)
-                        records["loaded"] = True
-                    except Exception as e:
-                        print(f"[DB] Loading personal bests failed: {friendly_db_error(e)}", flush=True)
+                    last_status = 0.0          # and write the heartbeat right away
                 except Exception as e:
                     close()
                     report(False, friendly_db_error(e))
@@ -285,28 +270,13 @@ def db_worker():
                 except Exception:
                     pass
 
-        # Reference lap for the live delta (fastest lap of the group on the track being driven)
-        tw = ref_wanted["track"]
-        if conn and tw is not None and (tw not in refs or (ref_wanted["reload"] and now >= ref_wanted["reload"])):
-            ref_wanted["reload"] = 0.0
-            try:
-                with conn, conn.cursor() as cur:
-                    refs[tw] = insights.reference_lap(cur, tw)
-                if refs[tw]:
-                    print(f"[DELTA] Reference for {TRACKS.get(tw, tw)}: {refs[tw]['driver']} "
-                          f"{fmt_ms(refs[tw]['ms'])}", flush=True)
-            except Exception as e:
-                refs[tw] = None
-                print(f"[DB] Loading the reference lap failed: {friendly_db_error(e)}", flush=True)
-
-        # Status row for the other group (f1_status), every minute
-        if conn and not DEMO and now - last_status >= 60:
+        # Heartbeat for the infra team (f1_status), every 30 seconds
+        if conn and now - last_status >= status.INTERVAL_S:
             last_status = now
             try:
                 with conn, conn.cursor() as cur:
-                    pk, nruns = insights.packets_today(cur)
-                    status_cache.update({"packets_today": pk, "runs_today": nruns})
-                    insights.write_status(cur, status_info())
+                    pk, nruns = status.packets_today(cur)
+                    status.write(cur, {"packets_today": pk, "runs_today": nruns})
             except Exception as e:
                 print(f"[DB] Writing the status failed: {friendly_db_error(e)}", flush=True)
                 try:
@@ -372,74 +342,3 @@ def db_worker():
             mem = len(pending["pkts"])
         state["db"]["spooled"] = spool.count() if int(now) % 5 == 0 or not conn else state["db"].get("spooled", 0)
         state["db"]["pending"] = mem + db_queue.qsize() + state["db"].get("spooled", 0)
-
-
-# ----------------------------------------------------------------- Status row (f1_status) for the other group
-
-
-status_cache = {"packets_today": None, "runs_today": None}
-
-
-def status_info():
-    now = time.time()
-    s = live.get("session") or {}
-    return {
-        "relay_running": True, "updated": insights.now_iso(),
-        "game_data": now - state.get("last_pkt", 0) < 5, "last_packet_age_s": round(now - state["last_pkt"])
-        if state.get("last_pkt") else None,
-        "driver": state["driver"], "track": s.get("track"), "session": s.get("type"),
-        "packets_this_relay_session": state["total"], "written_to_db": state["db"].get("written", 0),
-        "waiting_on_pc": state["db"].get("spooled", 0), "packets_today": status_cache["packets_today"],
-        "runs_today": status_cache["runs_today"], "db_size_gb": state["db"].get("size_gb"),
-        "db_connected": state["db"].get("connected", False), "db_error": state["db"].get("error", ""),
-        "uptime_s": round(now - state["started"]),
-    }
-
-
-# ----------------------------------------------------------------- Query helpers (used by the website)
-
-
-def run_query(sql, params=()):
-    conn = db_connect()
-    try:
-        ensure_schema(conn)
-        with conn, conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchall()
-    finally:
-        conn.close()
-
-
-async def query(sql, params=()):
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, run_query, sql, params)
-
-
-def run_batch(queries):
-    """Several queries over one connection (saves a lot of round-trip time to the server)."""
-    conn = db_connect()
-    try:
-        ensure_schema(conn)
-        out = []
-        with conn, conn.cursor() as cur:
-            for sql, params in queries:
-                cur.execute(sql, params)
-                out.append(cur.fetchall())
-        return out
-    finally:
-        conn.close()
-
-
-async def query_batch(queries):
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, run_batch, queries)
-
-
-def db_call(fn, *args):
-    conn = db_connect()
-    try:
-        ensure_schema(conn)
-        with conn, conn.cursor() as cur:
-            return fn(cur, *args)
-    finally:
-        conn.close()
