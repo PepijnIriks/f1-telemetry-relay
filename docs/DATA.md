@@ -1,18 +1,21 @@
 # F1 telemetry database - guide for the dashboard group
 
-This describes everything the relay stores, so you can build a dashboard on it without having to ask.
-All tables are in the `public` schema of the PostgreSQL database `f1` (on a Fontys Educloud VM) and start
-with `f1_`.
+This describes everything the collector on the F1 simulator stores, so you can build a dashboard on it without
+having to ask. All tables are in the `public` schema of the PostgreSQL database `f1` on **pg-01** (Fontys
+Educloud) and start with `f1_`.
 
 ## Getting access
 
 | What | How |
 |---|---|
-| Account | `f1_reader`, **read only** (can never change or delete anything). Ask Pepijn to run `tools.bat` > 7; he sends you the login privately |
-| Address | The VM's address (in the login Pepijn sends), port 5432 |
+| Account | `f1_reader`, **read only** (can never change or delete anything). Ask the infra team (`tools.bat` > 7); they send you the login privately |
+| From your website (web-01 / web-02) | host **10.10.2.20**, port 5432 (pg-01 in the App tier of the VPC) |
+| From your own laptop | Educloud VPN `145.220.72.237` (ask the infra team for a VPN user), then host **10.1.1.20**, port 5432 |
 | Connection | database `f1`, **`sslmode=require`** (unencrypted connections are refused) |
-| Firewall | Nothing to do: the server accepts `f1_reader` from every address, encrypted only |
-| Database on? | The server is always on. Check `f1_status` (below) to see whether the relay is sending data right now |
+| Other places | Not possible: pg-01 only lets `f1_reader` in from the App tier and the VPN |
+| Database on? | The server is always on. Check `f1_status` (below) to see whether the simulator is sending data right now |
+
+Example (Python / psycopg2): `postgresql://f1_reader:<password>@10.10.2.20:5432/f1?sslmode=require`
 
 ## The tables in one picture
 
@@ -72,6 +75,9 @@ A *run* is one driver in one game session. When the drivers switch during a sess
 (same `session_uid`, new `run_id`). The driver's name is only correct here: if a name was wrong it is
 fixed in this table only.
 
+**Test runs:** runs with driver `TEST` come from a fake game (`start.bat test`) that the infra team uses to test
+the chain without the simulator. Leave them out of leaderboards: `WHERE driver <> 'TEST'`.
+
 | Column | Meaning |
 |---|---|
 | `run_id` | Unique id of the run. Join everything on this |
@@ -112,14 +118,16 @@ fixed in this table only.
 `step_m` (2) metres of the lap: element 0 = start line, element 100 = 200 m into the lap. Handy for speed
 graphs that compare drivers.
 
-## f1_status - is the relay running?
+## f1_status - is the simulator sending data?
 
-One row (`name = 'relay'`), updated every minute while the relay runs. `info` (JSON) holds: game data
-coming in, current driver, track, packets today, database size.
-If `updated_at` is more than a few minutes old, the relay is not running (and the database may be off).
+One row (`name = 'relay'`), updated every 30 seconds while the collector on the simulator PC runs. `info` (JSON)
+holds: `game_data` (packets came in during the last 5 s), `driver`, `track`, `session`, `packets_per_s`,
+`packets_today`, `runs_today`, `waiting_on_pc` (not in the database yet), `db_size_gb`, `collector_version`.
+If `updated_at` is more than a minute old, the collector is not running (nobody is racing).
 
 ```sql
-SELECT updated_at, info->>'driver' AS driver, info->>'track' AS track FROM f1_status;
+SELECT updated_at, info->>'driver' AS driver, info->>'track' AS track, (info->>'game_data')::bool AS live
+FROM f1_status;
 ```
 
 ## f1_telemetry_raw - every packet of the game
@@ -207,7 +215,7 @@ GROUP BY 1, 2 ORDER BY min(c.corner_idx), 3;
 
 ## Older data (f22_ tables)
 
-Races from before this relay are in the tables of the earlier collector (`f22_car_telemetry`, `f22_lap_data`,
+Races from before 2026 may be in the tables of an earlier collector (`f22_car_telemetry`, `f22_lap_data`,
 `f22_motion`, `f22_session`, `f22_session_history`), with one column per value instead of raw bytes.
 
 ## Other tables you may see

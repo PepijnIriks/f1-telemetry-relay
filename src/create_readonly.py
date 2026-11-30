@@ -68,7 +68,8 @@ def main():
     print(f"  Password:  {pw}")
     print("  SSL:       required (sslmode=require)")
     print(f"\n  {ro_url}")
-    print("\nThey can connect from anywhere: the VM allows this account from every address, encrypted only.")
+    print("\nFrom their website on web-01/02 they use host 10.10.2.20; from a laptop the Educloud VPN and host 10.1.1.20.")
+    print("pg-01 only lets this account in from the App tier and the VPN, encrypted only (docs/DATA.md).")
     print("Run this again to make a new password (the old one then stops working).")
 
 if __name__ == "__main__":
