@@ -8,14 +8,15 @@
 ```mermaid
 flowchart TB
     rig[F1 rig / game PC<br/>collector] -- "L2TP/IPsec VPN<br/>145.220.72.237" --> lanvr
-    admin[Infra team laptop] -- "Educloud OpenVPN, then<br/>L2TP VPN 10.53.15.64" --> vpcvr
-    users[Users on the Fontys network] -- "HTTPS 443<br/>10.1.51.92" --> vpcvr
+    admin[Infra team laptop] -- "same L2TP/IPsec VPN<br/>145.220.72.237" --> lanvr
+    users[Visitors on the internet] -- "HTTPS 443 / 80<br/>145.220.72.237 port forward" --> lanvr
     subgraph LAN [LAN 10.1.1.0/24 - isolated network]
         lanvr[router 10.1.1.1<br/>VPN clients 10.1.2.x]
         pglan[pg-01 second NIC<br/>10.1.1.20]
+        caddylan[caddy-01 second NIC<br/>10.1.1.10]
     end
     subgraph VPC [VPC F1-VPC 10.10.0.0/16]
-        vpcvr[VPC router<br/>VPN clients 10.20.0.x]
+        vpcvr[VPC router]
         subgraph DMZ [DMZ 10.10.1.0/24]
             caddy[caddy-01 10.10.1.10<br/>Caddy + Suricata]
         end
@@ -29,7 +30,8 @@ flowchart TB
         end
     end
     lanvr --> pglan --- pg
-    vpcvr --> caddy --> web1 & web2
+    lanvr --> caddylan --- caddy
+    caddy --> web1 & web2
     web1 & web2 --> pg
     mon -. scrapes / admin dashboard .-> pg
 ```
@@ -38,12 +40,12 @@ flowchart TB
 |---|---|---|
 | **pg-01** | 10.10.2.20 (App tier) and **10.1.1.20** (LAN) | PostgreSQL, database `f1`. The game PC uses 10.1.1.20 |
 | web-01 / web-02 | 10.10.2.10 / 10.10.2.11, port 3000 (website), 3001 (admin panel) | The dashboard group's website (later) and the infra team's admin panel (`server/install-admin.sh`) |
-| caddy-01 | 10.10.1.10 (DMZ) | HTTPS + load balancing to web-01/02, Suricata IDS (`server/install-proxy.sh`) |
+| **caddy-01** | 10.10.1.10 (DMZ) and **10.1.1.10** (LAN) | HTTPS + load balancing to web-01/02, Suricata IDS (`server/install-proxy.sh`). The internet reaches it through 145.220.72.237 |
 | mon-01 | 10.10.3.20 (Mgmt) | Monitoring and the admin dashboard ([ADMIN.md](ADMIN.md)) |
 | **VPN for the game PC** | **145.220.72.237** (public IP of LAN) | Remote access VPN (L2TP/IPsec); clients get 10.1.2.2-10.1.2.8 |
-| VPN for admins | 10.53.15.64 (VPC, Fontys-internal) | Remote access VPN; clients get 10.20.0.2-10.20.0.20. Needs the Educloud OpenVPN first |
-| Website | https://10.1.51.92 (VPC, Fontys-internal) | Port forward 443 -> caddy-01 |
-| **Admin panel** | **https://10.1.51.92/admin/** | Login `infra`; what comes in and where it is stored ([ADMIN.md](ADMIN.md)) |
+| VPN for admins | the same VPN on 145.220.72.237 | Admins use the game PC's VPN too: pg-01 and caddy-01 directly, web-01/02 via caddy-01 (`ssh -J`). The VPC VPN on 10.53.15.64 is not used |
+| **Website** | **https://145-220-72-237.sslip.io** (public, no VPN) | Port forward 80/443 on 145.220.72.237 -> caddy-01 10.1.1.10; Let's Encrypt certificate. Also https://10.1.51.92 (Fontys-internal) |
+| **Admin panel** | **https://10.1.1.10/admin/** (with the Educloud VPN) | Login `infra`; from the internet `/admin/` gives 404 ([ADMIN.md](ADMIN.md)) |
 
 VPN users (Network > VPN Users in Educloud) count for both VPNs. Give every person and the game PC their own
 user (the game PC: `f1rig`), so one can be removed without bothering the others.
@@ -58,13 +60,14 @@ user (the game PC: `f1rig`), so one can be removed without bothering the others.
 | | Mgmt tier | all |
 | | VPC VPN clients 10.20.0.0/24 | 22 (SSH) |
 | App (`acl-app`) | DMZ | 3000 (Caddy to the websites), 3001 (Caddy to the admin panel) |
+| | caddy-01 10.10.1.10 | 22 (SSH jump for admins) |
 | | Mgmt tier | all |
 | | VPC VPN clients | 5432, 22 |
 | Mgmt (`acl-mgmt`) | VPC VPN clients | all |
 | | the whole VPC | 3100 (logs to Loki) |
 All tiers may send out (updates).
 
-**Public IP 145.220.72.237** (LAN): only the VPN ports UDP 500, 1701 and 4500 are open.
+**Public IP 145.220.72.237** (LAN): the VPN ports UDP 500, 1701 and 4500, and TCP 80/443 (port forward to caddy-01 10.1.1.10, the website). Nothing else.
 
 **Firewall on pg-01 (ufw)**, set by `server/install-educloud.sh`: PostgreSQL only from the game PC's VPN
 (10.1.2.0/24), the App tier and the Mgmt tier; SSH only from the VPC VPN and the Mgmt tier.
@@ -198,18 +201,33 @@ sudo -u postgres pg_restore --dbname=f1 --no-owner --role=f1_relay /var/backups/
 
 ## web-01 / web-02 (admin panel) and caddy-01 (load balancer)
 
-No website runs yet; only the admin panel of the infra team. Log in with SSH through the VPN for admins
-(10.53.15.64), or use the console in Educloud. Get the repository on each server first:
-`git clone https://github.com/PepijnIriks/f1-telemetry-relay.git` (or copy the folder with `scp -r`).
+No website runs yet; only the admin panel of the infra team. Everything goes through the Educloud VPN on
+145.220.72.237 (connection `F1-EduCloud-LAN`, the same as the game PC).
 
-1. **pg-01**: `sudo bash install-educloud.sh` again (lets `f1_monitor` in from the App tier), then
-   `sudo bash install-educloud.sh --show` for the `f1_monitor` password.
-2. **web-01** and **web-02**: `cd f1-telemetry-relay` and `sudo bash server/install-admin.sh` (asks the
-   `f1_monitor` password). Ends with "Database: reachable".
-3. **caddy-01**: `cd f1-telemetry-relay` and `sudo bash server/install-proxy.sh` (asks a new password for the
-   login `infra`). Ends with both web servers "reachable".
-4. Open https://10.1.51.92/admin/ (accept the certificate warning once). The footer says which web server
-   answered; refresh a few times to see the load balancer switch.
+**caddy-01, once, in the Educloud console** (the LAN card needs an address before SSH works; one line):
+```
+sudo sh -c 'printf "network:\n  version: 2\n  ethernets:\n    lan0:\n      match:\n        macaddress: \"02:01:08:59:00:0d\"\n      set-name: lan0\n      addresses: [10.1.1.10/24]\n      routes:\n        - to: default\n          via: 10.1.1.1\n          on-link: true\n          table: 101\n        - to: 10.1.1.0/24\n          scope: link\n          table: 101\n      routing-policy:\n        - from: 10.1.1.10\n          table: 101\n" > /etc/netplan/60-lan.yaml && chmod 600 /etc/netplan/60-lan.yaml && netplan apply'
+```
+Table 101 sends every answer from 10.1.1.10 back through the LAN router, so visitors from the internet and
+the VPN get their answers the way they came in (otherwise they would leave through the VPC and get lost).
+
+Then from your laptop (VPN on), in the repository folder:
+```
+scp server/install-educloud.sh ubuntu@10.1.1.20:
+scp -r server ubuntu@10.1.1.10:
+scp -J ubuntu@10.1.1.10 -r admin server src ubuntu@10.10.2.10:
+scp -J ubuntu@10.1.1.10 -r admin server src ubuntu@10.10.2.11:
+```
+1. **pg-01** (`ssh ubuntu@10.1.1.20`): `sudo bash install-educloud.sh` (lets `f1_monitor` in from the App
+   tier, SSH from the VPN), then `sudo bash install-educloud.sh --show` for the `f1_monitor` password.
+2. **web-01** (`ssh -J ubuntu@10.1.1.10 ubuntu@10.10.2.10`) and **web-02** (`... ubuntu@10.10.2.11`):
+   `sudo bash server/install-admin.sh` (asks the `f1_monitor` password). Ends with "Database: reachable".
+3. **caddy-01** (`ssh ubuntu@10.1.1.10`): `sudo bash server/install-proxy.sh` (asks a new password for the login
+   `infra`). Ends with both web servers "reachable".
+4. Website: https://145-220-72-237.sslip.io (from anywhere, also without VPN; the certificate comes in the first
+   minute). Admin panel: https://10.1.1.10/admin/ with the VPN (accept the certificate warning once). The footer
+   says which web server answered; refresh a few times to see the load balancer switch.
 
 When the dashboard group's website runs on port 3000 of both web servers:
-`sudo SITE_READY=1 bash server/install-proxy.sh` on **caddy-01**.
+`sudo SITE_READY=1 bash server/install-proxy.sh` on **caddy-01**. With an own domain name (DNS A record to
+145.220.72.237): `sudo SITE_NAME=f1.example.nl bash server/install-proxy.sh`.

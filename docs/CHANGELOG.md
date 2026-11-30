@@ -5,7 +5,7 @@ What changed in each version, in plain words. The details of every change are in
 ## v2.1 - November 2026
 
 ### Admin panel on the web servers, behind the load balancer
-- **Admin panel** (`admin/`): a read-only page for the infra team at https://10.1.51.92/admin/ - is the collector
+- **Admin panel** (`admin/`): a read-only page for the infra team at https://10.1.1.10/admin/ - is the collector
   running, which driver/track, packets per minute, packet types, every table with rows and size, connections and
   the latest runs. Runs on web-01 and web-02 (port 3001) as account `f1_monitor`.
 - **`server/install-admin.sh`** (web-01/02): service `f1-admin` with its own user and systemd hardening, password
@@ -14,7 +14,13 @@ What changed in each version, in plain words. The details of every change are in
   servers, a login on `/admin/`, security headers; "coming soon" on `/` until the website exists; Suricata IDS
   with daily rule updates; firewall.
 - **pg-01:** `f1_monitor` may now also log in from the App tier (run `install-educloud.sh` again).
-- **Educloud:** ACL `acl-app` rule 11: port 3001 from the DMZ.
+- **Website public, without VPN:** caddy-01 got a second card in the LAN (10.1.1.10); 145.220.72.237 forwards
+  TCP 80/443 to it. Public address https://145-220-72-237.sslip.io with a Let's Encrypt certificate. The
+  admin panel stays internal: https://10.1.1.10/admin/ with the VPN, 404 from the internet.
+- **One VPN for everyone:** admins use the Educloud VPN on 145.220.72.237 too: pg-01 and caddy-01 directly,
+  web-01/02 via caddy-01 (`ssh -J`). The VPC VPN (10.53.15.64, needed the OpenVPN first) is no longer needed.
+- **Educloud:** ACL `acl-app` rule 11 (3001 from the DMZ) and 12 (SSH from caddy-01); firewall + port forward
+  80/443 on 145.220.72.237.
 
 ## v2.0 - November 2026
 

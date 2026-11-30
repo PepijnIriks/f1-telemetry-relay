@@ -10,7 +10,8 @@
 #    - reads the database with the account f1_monitor (statistics + SELECT, cannot change anything),
 #      encrypted (sslmode=require); the password is asked once and kept in /etc/f1-admin/admin.env (chmod 600)
 #    - firewall (ufw): port 3001 only from the DMZ (caddy-01), port 3000 already open for the website later,
-#      SSH only from the VPC VPN and the Mgmt tier; fail2ban against SSH guessing
+#      SSH only via caddy-01 (ssh -J ubuntu@10.1.1.10 ubuntu@<this server>), the VPC VPN and the Mgmt tier;
+#      fail2ban against SSH guessing
 #
 #  Run it from the repository folder on the web server:
 #      sudo bash server/install-admin.sh
@@ -27,7 +28,8 @@ PORT="${PORT:-3001}"
 SITE_PORT="${SITE_PORT:-3000}"              # the website of the dashboard group (later)
 DMZ_NET="${DMZ_NET:-10.10.1.0/24}"          # caddy-01
 MGMT_NET="${MGMT_NET:-10.10.3.0/24}"        # mon-01
-ADMIN_NET="${ADMIN_NET:-10.20.0.0/24}"      # VPC VPN clients (admins)
+ADMIN_NET="${ADMIN_NET:-10.20.0.0/24}"      # VPC VPN clients (not used now, kept for later)
+JUMP_HOST="${JUMP_HOST:-10.10.1.10}"        # caddy-01: admins come in via the Educloud VPN and jump from there
 STORAGE_GB="${STORAGE_GB:-48}"              # disk of pg-01
 APP_DIR=/opt/f1-admin
 ENV_DIR=/etc/f1-admin
@@ -113,6 +115,7 @@ ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 ufw allow from "$DMZ_NET" to any port "$PORT" proto tcp comment 'Admin panel via caddy-01' >/dev/null
 ufw allow from "$DMZ_NET" to any port "$SITE_PORT" proto tcp comment 'Website via caddy-01 (later)' >/dev/null
+ufw allow from "$JUMP_HOST" to any port 22 proto tcp comment 'Admins via caddy-01 (ssh -J)' >/dev/null
 ufw allow from "$ADMIN_NET" to any port 22 proto tcp comment 'Admins via VPC VPN' >/dev/null
 ufw allow from "$MGMT_NET" comment 'Mgmt tier (monitoring)' >/dev/null
 ufw --force enable >/dev/null
@@ -137,4 +140,4 @@ else
     echo "Panel does not start - see:  sudo journalctl -u f1-admin -n 30"
 fi
 echo "Firewall:     $(ufw status verbose 2>/dev/null | head -n 1)"
-echo "Open in the browser via caddy-01:  https://<VPC public IP>/admin/"
+echo "Open in the browser (with the Educloud VPN):  https://10.1.1.10/admin/"

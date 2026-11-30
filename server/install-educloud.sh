@@ -16,8 +16,8 @@
 #          f1_relay    from the VPN clients (game PC)              RIG_NET
 #          f1_reader   from the VPN clients and the App tier       RIG_NET, WEB_NET  (made with tools.bat > 7)
 #          f1_monitor  from the App tier (admin panel) and Mgmt    WEB_NET, MGMT_NET
-#    - firewall (ufw): PostgreSQL only from those networks, SSH only from the VPC VPN (ADMIN_NET) and the
-#      Mgmt tier; fail2ban against SSH guessing
+#    - firewall (ufw): PostgreSQL only from those networks, SSH only from the Educloud VPN (RIG_NET, the
+#      admins), the VPC VPN (ADMIN_NET) and the Mgmt tier; fail2ban against SSH guessing
 #    - a backup of the whole database every night (/var/backups/f1, the last 14 are kept)
 #
 #  Run it on pg-01 (as a user that may use sudo):
@@ -274,6 +274,8 @@ ufw --force delete allow OpenSSH >/dev/null 2>&1 || true
 ufw allow from "$RIG_NET" to any port 5432 proto tcp comment 'F1 rig via VPN' >/dev/null
 ufw allow from "$WEB_NET" to any port 5432 proto tcp comment 'Web tier' >/dev/null
 ufw allow from "$MGMT_NET" comment 'Mgmt tier' >/dev/null
+ufw --force delete allow from "$RIG_NET" to any port 22 proto tcp >/dev/null 2>&1 || true
+ufw allow from "$RIG_NET" to any port 22 proto tcp comment 'Admins via Educloud VPN' >/dev/null
 ufw allow from "$ADMIN_NET" to any port 22 proto tcp comment 'Admins via VPC VPN' >/dev/null
 ufw --force enable >/dev/null
 systemctl enable --now fail2ban >/dev/null 2>&1 || true

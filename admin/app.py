@@ -1,7 +1,7 @@
 """
 F1 admin panel for the infra team: what comes in from the simulator, from where, and where it is stored.
 
-Runs on web-01 and web-02 (port 3001) behind Caddy on caddy-01 (https://10.1.51.92/admin/, with a login).
+Runs on web-01 and web-02 (port 3001) behind Caddy on caddy-01 (https://10.1.1.10/admin/ with the VPN, with a login).
 It only READS, with the account f1_monitor (statistics + SELECT, nothing else), so it can never change race
 data. Set up by server/install-admin.sh; settings come from /etc/f1-admin/admin.env:
 

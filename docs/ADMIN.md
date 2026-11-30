@@ -3,10 +3,11 @@
 What comes in, from where, and where it is stored. Both only read (account `f1_monitor`), so they can never
 change or delete race data.
 
-## Admin panel: https://10.1.51.92/admin/
+## Admin panel: https://10.1.1.10/admin/
 
 A ready-made page (`admin/app.py`) on **web-01 and web-02** (port 3001), behind the load balancer on
-**caddy-01** with a login (user `infra`). Reach it from the Fontys network or the Educloud OpenVPN.
+**caddy-01** with a login (user `infra`). Only with the Educloud VPN (`F1-EduCloud-LAN`): from the internet
+`/admin/` answers 404, even with the right password.
 Install: see "web-01 / web-02 and caddy-01" in [EDUCLOUD.md](EDUCLOUD.md).
 
 It shows, refreshed every 5 seconds:
