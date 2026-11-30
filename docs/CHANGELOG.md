@@ -4,6 +4,11 @@ What changed in each version, in plain words. The details of every change are in
 
 ## v2.1 - November 2026
 
+### Game PC set up in one go
+- **`setup-rig.bat`** (with `setup-rig.ps1`): registry keys for L2TP/IPsec, the VPN `F1-EduCloud-LAN` for all
+  users of the PC with its route, first login, a test of pg-01:5432, removal of the old Azure task, then a test
+  run or the real collector (started as the normal user). Asks the pre-shared key; stores nothing in the folder.
+
 ### Admin panel on the web servers, behind the load balancer
 - **Admin panel** (`admin/`): a read-only page for the infra team at https://10.1.1.10/admin/ - is the collector
   running, which driver/track, packets per minute, packet types, every table with rows and size, connections and

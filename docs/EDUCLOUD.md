@@ -126,7 +126,10 @@ the passwords stay the same):
 | `sudo bash install-educloud.sh` | Repair / update the setup |
 
 ## Game PC: VPN to the database
-Once per computer. On **the game PC**, PowerShell **as administrator**:
+**Quickest: double-click `setup-rig.bat`** in the collector folder on the game PC. It does everything below in
+one go (registry keys, one restart, the VPN for all users of the PC, route, first login, database test) and then
+offers to start the collector. Safe to run again. By hand, once per computer, on **the game PC**, PowerShell
+**as administrator**:
 ```
 Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\PolicyAgent" -Name AssumeUDPEncapsulationContextOnSendRule -Value 2 -Type DWord
 New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\RasMan\Parameters" -Name NegotiateDH2048_AES256 -Value 1 -PropertyType DWord -Force

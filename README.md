@@ -63,6 +63,7 @@ everywhere; each computer only needs the VPN and the database login once.
 | | |
 |---|---|
 | `start.bat`, `tools.bat` | The two things you double-click |
+| `setup-rig.bat` | Once on a new game PC: Educloud VPN + database test (`setup-rig.ps1` does the work) |
 | `server/` | `install-educloud.sh` (database server pg-01), `install-admin.sh` (admin panel on web-01/02), `install-proxy.sh` (load balancer caddy-01) |
 | `admin/` | The infra team's admin panel (https://10.1.1.10/admin/, with the VPN): what comes in and where it is stored |
 | `config/` | Settings (`config.env`, no passwords) and the official F1 corner list |
