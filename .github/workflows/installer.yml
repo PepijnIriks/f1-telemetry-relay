@@ -1,0 +1,21 @@
+# Builds F1-Collector-Setup.exe for every push to main (Actions > installer > Artifacts).
+name: installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - run: bash installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F1-Collector-Setup
+          path: installer/F1-Collector-Setup.exe
