@@ -14,7 +14,8 @@ Endpoints: /  (the page), /api/overview (everything as JSON), /health (for Caddy
 
 Load balancer card: every request that Caddy sends here is noted (client address from X-Forwarded-For, which
 Caddy sets). The page asks BOTH servers for /api/lb through Caddy's direct routes /admin/node/1/ and
-/admin/node/2/ (those requests are not counted), so you see live which server serves whom.
+/admin/node/2/ (those requests are not counted), so you see live which server serves whom. Every 2 s the page
+also asks /api/lb?via=lb through the load balancer: that one counts, so each open page moves between the servers.
 """
 import asyncio
 import collections
@@ -42,7 +43,7 @@ SERVER = socket.gethostname()
 CACHE_S = 3                     # many open browsers share one set of queries every 3 seconds
 RECENT_PACKETS = 500_000        # packets-per-minute chart: only the newest packets (fast at any table size)
 ACTIVE_S = 30                   # a user counts as "on this server" when Caddy sent one of their requests here this recently
-NOT_COUNTED = {"/health", "/api/lb"}     # Caddy's health check and the load balancer card itself
+NOT_COUNTED = {"/health"}       # Caddy's health check; /api/lb only counts when it came through the load balancer
 STARTED = time.time()
 
 # What each table holds, for the "where is it stored" table
@@ -62,6 +63,8 @@ def who(addr):
         return "this server (pg-01 itself)"
     if addr.startswith("10.1.2."):
         return "game PC / laptop via the Educloud VPN"
+    if addr.startswith("10.1.1."):
+        return "VM in the LAN network (e.g. Desktop-Ubuntu)"
     if addr.startswith("10.20.0."):
         return "admin via the VPC VPN"
     if addr.startswith("10.10.2."):
@@ -194,7 +197,7 @@ async def lb_stats(request):
               "requests_1m": last_min.get(k, 0), "since_s": round(now - v["first"])}
              for k, v in sorted(_clients.items(), key=lambda kv: -kv[1]["last"]) if now - v["last"] <= ACTIVE_S]
     return web.json_response({
-        "server": SERVER, "time": now, "active_s": ACTIVE_S, "active_users": len(users), "users": users,
+        "server": SERVER, "you": client_of(request), "time": now, "active_s": ACTIVE_S, "active_users": len(users), "users": users,
         "requests_1m": sum(last_min.values()), "requests_total": _total["n"], "uptime_s": round(now - STARTED),
     }, headers={"Cache-Control": "no-store"})
 
@@ -226,7 +229,8 @@ async def health(request):
 
 @web.middleware
 async def security_headers(request, handler):
-    if request.path not in NOT_COUNTED:
+    direct = request.path == "/api/lb" and request.query.get("via") != "lb"   # the page reading a server directly
+    if request.path not in NOT_COUNTED and not direct:
         note_request(client_of(request), time.time())
     resp = await handler(request)
     resp.headers["X-Served-By"] = SERVER

@@ -62,9 +62,9 @@
     <h2>Load balancer: caddy-01 sends each request to web-01 or web-02 (round robin)</h2>
     <div class="muted" id="lbYou">loading...</div>
     <div class="lb" id="lbNodes" style="margin-top:12px"></div>
-    <p class="muted" style="margin:10px 0 0">A user counts on a server when Caddy sent one of their requests there in the last
-      <span id="lbActive">30</span> s. With round robin the requests of one user take turns, so one open panel shows up on both
-      servers: that is the load balancer at work. Updates every 2 s.</p>
+    <p class="muted" style="margin:10px 0 0">Each user is shown on the server that handled their newest request (users seen in the
+      last <span id="lbActive">30</span> s). This page asks something through the load balancer every 2 s, so with round robin an
+      open page moves between web-01 and web-02 every 2 s: that is the load balancer at work.</p>
   </section>
 
   <div class="row">
@@ -254,10 +254,20 @@ async function getJson(url) {
   return r.json();
 }
 async function lbRefresh() {
-  const [here, ...nodes] = await Promise.all([getJson("api/lb").catch(() => null),
-                                               ...NODES.map(n => getJson(n + "api/lb").catch(e => ({error: e.message, node: n})))]);
+  // First through the load balancer (this IS the switch), THEN read both servers, so they already know it
+  const here = await getJson("api/lb?via=lb").catch(() => null);
+  const nodes = await Promise.all(NODES.map(n => getJson(n + "api/lb").catch(e => ({error: e.message, node: n}))));
   $("lbYou").textContent = here ? `This request was sent to ${here.server} · ` + new Date().toLocaleTimeString("en-GB")
                                 : "The load balancer did not answer.";
+  // Each user belongs to ONE server: the one that handled their newest request
+  const now = {};
+  nodes.forEach((n, i) => (n.users || []).forEach(u => {
+    if (!now[u.address] || u.last_s < now[u.address].last_s) now[u.address] = {node: i, last_s: u.last_s};
+  }));
+  if (here) {                     // this browser: exactly the server that just answered
+    const i = nodes.findIndex(n => n.server === here.server);
+    if (i >= 0) now[here.you] = {node: i, last_s: 0};
+  }
   const wrap = $("lbNodes"); wrap.replaceChildren();
   const total = nodes.reduce((a, n) => a + (n.requests_1m || 0), 0);
   nodes.forEach((n, i) => {
@@ -275,8 +285,9 @@ async function lbRefresh() {
       box.appendChild(p); wrap.appendChild(box); return;
     }
     $("lbActive").textContent = n.active_s;
-    const big = document.createElement("div"); big.className = "big"; big.textContent = n.active_users;
-    const sub = document.createElement("div"); sub.className = "muted"; sub.textContent = n.active_users === 1 ? "user now" : "users now";
+    const mine = n.users.filter(u => now[u.address] && now[u.address].node === i);
+    const big = document.createElement("div"); big.className = "big"; big.textContent = mine.length;
+    const sub = document.createElement("div"); sub.className = "muted"; sub.textContent = mine.length === 1 ? "user on this server now" : "users on this server now";
     const share = total ? 100 * n.requests_1m / total : 0;
     const bar = document.createElement("div"); bar.className = "bar"; const fill = document.createElement("div");
     fill.style.width = share.toFixed(0) + "%"; bar.appendChild(fill);
@@ -287,10 +298,10 @@ async function lbRefresh() {
       const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; d.append(dt, dd);
     });
     const t = document.createElement("table"); t.style.marginTop = "10px";
-    t.innerHTML = '<thead><tr><th>User</th><th class="num">Req/min</th><th class="num">Last</th></tr></thead><tbody></tbody>';
+    t.innerHTML = '<thead><tr><th>User</th><th class="num">Req/min here</th><th class="num">Last request</th></tr></thead><tbody></tbody>';
     const tb = t.querySelector("tbody");
-    if (!n.users.length) { const tr = document.createElement("tr"); const td = cell(tr, "Nobody right now", "muted"); td.colSpan = 3; tb.appendChild(tr); }
-    n.users.forEach(u => {
+    if (!mine.length) { const tr = document.createElement("tr"); const td = cell(tr, "Nobody right now", "muted"); td.colSpan = 3; tb.appendChild(tr); }
+    mine.forEach(u => {
       const tr = document.createElement("tr"); const td = cell(tr, u.address);
       const s = document.createElement("div"); s.className = "muted"; s.textContent = u.what; td.appendChild(s);
       cell(tr, fmtInt(u.requests_1m), "num"); cell(tr, u.last_s < 1 ? "now" : Math.round(u.last_s) + " s ago", "num"); tb.appendChild(tr);
@@ -299,7 +310,8 @@ async function lbRefresh() {
   });
 }
 lbRefresh();
-setInterval(lbRefresh, 2000);
+let lbBusy = false;
+setInterval(async () => { if (lbBusy) return; lbBusy = true; try { await lbRefresh(); } finally { lbBusy = false; } }, 2000);
 </script>
 </body>
 </html>
