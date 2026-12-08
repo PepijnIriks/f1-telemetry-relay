@@ -38,6 +38,14 @@ flowchart LR
 The whole Educloud setup (VPC with DMZ / App / Mgmt tiers, VPNs, firewalls) is in [EDUCLOUD.md](docs/EDUCLOUD.md).
 
 ## Put it on the game PC
+**Easiest:** download `F1-Collector-Setup.exe` (GitHub: *Actions > installer >* newest run *> Artifacts*) and
+double-click it as the normal Windows user. It puts the collector in `%USERPROFILE%\F1-telemetry-relay`,
+installs Python and the packages, makes desktop shortcuts (**F1 Collector**, **F1 Collector TEST**, **F1 Tools**,
+**F1 Rig setup**) and runs `setup-rig.bat` (VPN + database test). Safe to run again; after the one restart the
+VPN needs, the rig setup continues by itself. Windows SmartScreen may warn (the .exe is not signed):
+*More info > Run anyway*. Build it yourself with `installer/build.sh`.
+
+By hand:
 1. On GitHub: **Code > Download ZIP**, and unzip it where you like (for example on the desktop).
    Or, with Git: `git clone https://github.com/PepijnIriks/f1-telemetry-relay.git`
 2. Set up the Educloud VPN once: [EDUCLOUD.md > Game PC](docs/EDUCLOUD.md#game-pc-vpn-to-the-database).
