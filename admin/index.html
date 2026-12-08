@@ -254,8 +254,9 @@ async function getJson(url) {
   return r.json();
 }
 async function lbRefresh() {
-  const [here, ...nodes] = await Promise.all([getJson("api/lb?via=lb").catch(() => null),
-                                               ...NODES.map(n => getJson(n + "api/lb").catch(e => ({error: e.message, node: n})))]);
+  // First through the load balancer (this IS the switch), THEN read both servers, so they already know it
+  const here = await getJson("api/lb?via=lb").catch(() => null);
+  const nodes = await Promise.all(NODES.map(n => getJson(n + "api/lb").catch(e => ({error: e.message, node: n}))));
   $("lbYou").textContent = here ? `This request was sent to ${here.server} · ` + new Date().toLocaleTimeString("en-GB")
                                 : "The load balancer did not answer.";
   // Each user belongs to ONE server: the one that handled their newest request
@@ -263,6 +264,10 @@ async function lbRefresh() {
   nodes.forEach((n, i) => (n.users || []).forEach(u => {
     if (!now[u.address] || u.last_s < now[u.address].last_s) now[u.address] = {node: i, last_s: u.last_s};
   }));
+  if (here) {                     // this browser: exactly the server that just answered
+    const i = nodes.findIndex(n => n.server === here.server);
+    if (i >= 0) now[here.you] = {node: i, last_s: 0};
+  }
   const wrap = $("lbNodes"); wrap.replaceChildren();
   const total = nodes.reduce((a, n) => a + (n.requests_1m || 0), 0);
   nodes.forEach((n, i) => {
@@ -305,7 +310,8 @@ async function lbRefresh() {
   });
 }
 lbRefresh();
-setInterval(lbRefresh, 2000);
+let lbBusy = false;
+setInterval(async () => { if (lbBusy) return; lbBusy = true; try { await lbRefresh(); } finally { lbBusy = false; } }, 2000);
 </script>
 </body>
 </html>

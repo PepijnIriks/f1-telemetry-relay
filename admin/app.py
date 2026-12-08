@@ -197,7 +197,7 @@ async def lb_stats(request):
               "requests_1m": last_min.get(k, 0), "since_s": round(now - v["first"])}
              for k, v in sorted(_clients.items(), key=lambda kv: -kv[1]["last"]) if now - v["last"] <= ACTIVE_S]
     return web.json_response({
-        "server": SERVER, "time": now, "active_s": ACTIVE_S, "active_users": len(users), "users": users,
+        "server": SERVER, "you": client_of(request), "time": now, "active_s": ACTIVE_S, "active_users": len(users), "users": users,
         "requests_1m": sum(last_min.values()), "requests_total": _total["n"], "uptime_s": round(now - STARTED),
     }, headers={"Cache-Control": "no-store"})
 
