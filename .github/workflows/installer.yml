@@ -1,9 +1,13 @@
-# Builds F1-Collector-Setup.exe for every push to main (Actions > installer > Artifacts).
+# Builds F1-Collector-Setup.exe for every push to main and puts it in the release "Latest installer"
+# (GitHub: Releases on the right of the repository page; the download link stays the same:
+# https://github.com/PepijnIriks/f1-telemetry-relay/releases/download/latest/F1-Collector-Setup.exe).
 name: installer
 on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write                           # needed to make the release
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,3 +23,23 @@ jobs:
         with:
           name: F1-Collector-Setup
           path: installer/F1-Collector-Setup.exe
+      - name: Release "latest" with the newest .exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Set up a game PC with one double-click: download **F1-Collector-Setup.exe** below and double-click it
+          as the normal Windows user (not "Run as administrator").
+
+          It puts the collector in `%USERPROFILE%\F1-telemetry-relay`, installs Python 3.12 when it is missing,
+          installs the packages, makes desktop shortcuts (**F1 Collector**, **F1 Collector TEST**, **F1 Tools**,
+          **F1 Rig setup**) and runs `setup-rig.bat` (Educloud VPN + database test). Safe to run again; after the
+          one restart the VPN needs, the rig setup continues by itself.
+
+          Windows SmartScreen may warn because the .exe is not signed: *More info > Run anyway*.
+          NOTES
+          echo "" >> notes.md
+          echo "Built from commit ${GITHUB_SHA::7}." >> notes.md
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest installer/F1-Collector-Setup.exe --target "$GITHUB_SHA" \
+            --title "Latest installer (F1-Collector-Setup.exe)" --notes-file notes.md --latest
