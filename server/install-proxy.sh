@@ -16,6 +16,8 @@
 #                                           port 3000 of web-01/02 (see SITE_READY below)
 #        https://10.1.1.10/admin/           admin panel of the infra team: only from VPN / internal addresses
 #                                           (from the internet: 404) and behind a login (user "infra")
+#        https://10.1.1.10/admin/node/1/    web-01 directly, /admin/node/2/ web-02 (same login), so the panel
+#                                           can show live which server the load balancer sends whom to
 #      plus security headers, no server banner, access log in /var/log/caddy/access.log
 #    - Suricata IDS on the network cards (rules via suricata-update, daily), alerts in /var/log/suricata/fast.log
 #    - firewall (ufw): 80/443 open, SSH only from the VPN, the VPC VPN and the Mgmt tier; fail2ban
@@ -98,10 +100,16 @@ chown root:caddy "$USERS_FILE"
 chmod 640 "$USERS_FILE"
 
 say "4/6  Caddyfile (load balancer over: $WEBS)"
-ADMIN_UPSTREAMS=""; SITE_UPSTREAMS=""
+ADMIN_UPSTREAMS=""; SITE_UPSTREAMS=""; NODE_ROUTES=""; N=0
 for w in $WEBS; do
     ADMIN_UPSTREAMS="$ADMIN_UPSTREAMS $w:$ADMIN_PORT"
     SITE_UPSTREAMS="$SITE_UPSTREAMS $w:$SITE_PORT"
+    N=$((N + 1))
+    # /admin/node/1/ = web-01 directly (no load balancing): the "Load balancer" card of the panel reads each server
+    NODE_ROUTES="$NODE_ROUTES
+			handle_path /node/$N/* {
+				reverse_proxy $w:$ADMIN_PORT
+			}"
 done
 if [ "$SITE_READY" = 1 ]; then
     SITE_BLOCK="reverse_proxy$SITE_UPSTREAMS {
@@ -145,13 +153,15 @@ cat > /etc/caddy/Caddyfile <<EOF
 			respond @outside "Not found" 404
 			basicauth {
 				import $USERS_FILE
-			}
-			reverse_proxy$ADMIN_UPSTREAMS {
-				lb_policy round_robin
-				health_uri /health
-				health_interval 10s
-				health_timeout 3s
-				fail_duration 30s
+			}$NODE_ROUTES
+			handle {
+				reverse_proxy$ADMIN_UPSTREAMS {
+					lb_policy round_robin
+					health_uri /health
+					health_interval 10s
+					health_timeout 3s
+					fail_duration 30s
+				}
 			}
 		}
 	}

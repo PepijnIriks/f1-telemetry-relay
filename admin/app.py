@@ -9,9 +9,15 @@ data. Set up by server/install-admin.sh; settings come from /etc/f1-admin/admin.
     F1_STORAGE_GB     size of pg-01's disk (default 48), for the "how full" bar
     F1_ADMIN_PORT     default 3001
 
-Endpoints: /  (the page), /api/overview (everything as JSON), /health (for Caddy's health check).
+Endpoints: /  (the page), /api/overview (everything as JSON), /health (for Caddy's health check),
+           /api/lb (who this server is serving right now, for the "Load balancer" card).
+
+Load balancer card: every request that Caddy sends here is noted (client address from X-Forwarded-For, which
+Caddy sets). The page asks BOTH servers for /api/lb through Caddy's direct routes /admin/node/1/ and
+/admin/node/2/ (those requests are not counted), so you see live which server serves whom.
 """
 import asyncio
+import collections
 import os
 import socket
 import sys
@@ -35,6 +41,9 @@ HOST = os.environ.get("F1_ADMIN_HOST", "0.0.0.0")
 SERVER = socket.gethostname()
 CACHE_S = 3                     # many open browsers share one set of queries every 3 seconds
 RECENT_PACKETS = 500_000        # packets-per-minute chart: only the newest packets (fast at any table size)
+ACTIVE_S = 30                   # a user counts as "on this server" when Caddy sent one of their requests here this recently
+NOT_COUNTED = {"/health", "/api/lb"}     # Caddy's health check and the load balancer card itself
+STARTED = time.time()
 
 # What each table holds, for the "where is it stored" table
 TABLES = {
@@ -154,6 +163,41 @@ def collect():
 
 _cache = {"t": 0.0, "data": None, "lock": None}
 
+# Load balancer card: requests of the last few minutes (time, client) and per client the last request
+_requests = collections.deque()
+_clients = {}
+_total = {"n": 0}
+
+
+def client_of(request):
+    """Address of the user: Caddy puts it in X-Forwarded-For (only Caddy can reach this port, see the firewall)."""
+    fwd = request.headers.get("X-Forwarded-For", "")
+    return fwd.split(",")[0].strip() or request.remote or "?"
+
+
+def note_request(client, now):
+    _requests.append((now, client))
+    _total["n"] += 1
+    c = _clients.setdefault(client, {"first": now, "requests": 0})
+    c["last"] = now
+    c["requests"] += 1
+    while _requests and now - _requests[0][0] > 300:
+        _requests.popleft()
+    for k in [k for k, v in _clients.items() if now - v["last"] > 300]:
+        del _clients[k]
+
+
+async def lb_stats(request):
+    now = time.time()
+    last_min = collections.Counter(c for t, c in _requests if now - t <= 60)
+    users = [{"address": k, "what": who(k), "last_s": round(now - v["last"], 1),
+              "requests_1m": last_min.get(k, 0), "since_s": round(now - v["first"])}
+             for k, v in sorted(_clients.items(), key=lambda kv: -kv[1]["last"]) if now - v["last"] <= ACTIVE_S]
+    return web.json_response({
+        "server": SERVER, "time": now, "active_s": ACTIVE_S, "active_users": len(users), "users": users,
+        "requests_1m": sum(last_min.values()), "requests_total": _total["n"], "uptime_s": round(now - STARTED),
+    }, headers={"Cache-Control": "no-store"})
+
 
 async def overview(request):
     if not DB_URL:
@@ -182,7 +226,10 @@ async def health(request):
 
 @web.middleware
 async def security_headers(request, handler):
+    if request.path not in NOT_COUNTED:
+        note_request(client_of(request), time.time())
     resp = await handler(request)
+    resp.headers["X-Served-By"] = SERVER
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -194,7 +241,8 @@ async def security_headers(request, handler):
 
 def make_app():
     app = web.Application(middlewares=[security_headers])
-    app.add_routes([web.get("/", index), web.get("/api/overview", overview), web.get("/health", health)])
+    app.add_routes([web.get("/", index), web.get("/api/overview", overview), web.get("/health", health),
+                    web.get("/api/lb", lb_stats)])
     return app
 
 

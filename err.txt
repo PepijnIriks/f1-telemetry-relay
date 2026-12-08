@@ -1,0 +1,1 @@
+/bin/bash: line 25: ./caddy: No such file or directory

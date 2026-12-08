@@ -42,6 +42,11 @@
   .error { background: #3a1415; border: 1px solid var(--critical); border-radius: 10px; padding: 12px 16px; display: none; }
   footer { color: var(--text-secondary); font-size: 12px; text-align: center; padding-bottom: 24px; }
   code { font-size: 12px; }
+  .lb { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .node { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; transition: border-color .3s, box-shadow .3s; }
+  .node.here { border-color: var(--series-1); box-shadow: 0 0 0 1px var(--series-1) inset; }
+  .node h3 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .node .tag { font-size: 11px; font-weight: 600; color: var(--series-1); margin-left: auto; }
 </style>
 </head>
 <body>
@@ -52,6 +57,15 @@
 </header>
 <main>
   <div class="error" id="error"></div>
+
+  <section class="card">
+    <h2>Load balancer: caddy-01 sends each request to web-01 or web-02 (round robin)</h2>
+    <div class="muted" id="lbYou">loading...</div>
+    <div class="lb" id="lbNodes" style="margin-top:12px"></div>
+    <p class="muted" style="margin:10px 0 0">A user counts on a server when Caddy sent one of their requests there in the last
+      <span id="lbActive">30</span> s. With round robin the requests of one user take turns, so one open panel shows up on both
+      servers: that is the load balancer at work. Updates every 2 s.</p>
+  </section>
 
   <div class="row">
     <section class="card">
@@ -230,6 +244,62 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 5000);
+
+// ---- Load balancer card: both servers directly (Caddy: /admin/node/1/ and /admin/node/2/), plus one request
+//      through the load balancer to see where it sends you right now
+const NODES = ["node/1/", "node/2/"];
+async function getJson(url) {
+  const r = await fetch(url, {cache: "no-store"});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+async function lbRefresh() {
+  const [here, ...nodes] = await Promise.all([getJson("api/lb").catch(() => null),
+                                               ...NODES.map(n => getJson(n + "api/lb").catch(e => ({error: e.message, node: n})))]);
+  $("lbYou").textContent = here ? `This request was sent to ${here.server} · ` + new Date().toLocaleTimeString("en-GB")
+                                : "The load balancer did not answer.";
+  const wrap = $("lbNodes"); wrap.replaceChildren();
+  const total = nodes.reduce((a, n) => a + (n.requests_1m || 0), 0);
+  nodes.forEach((n, i) => {
+    const box = document.createElement("div"); box.className = "node" + (here && n.server === here.server ? " here" : "");
+    const h = document.createElement("h3");
+    const dot = document.createElement("span"); dot.textContent = n.error ? "✕" : "●";
+    dot.style.color = n.error ? "var(--critical)" : "var(--good)";
+    const name = document.createElement("span"); name.textContent = n.server || `web-0${i + 1}`;
+    h.append(dot, name);
+    if (here && n.server === here.server) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "you are here now"; h.appendChild(t); }
+    box.appendChild(h);
+    if (n.error) {
+      const p = document.createElement("div"); p.className = "muted";
+      p.textContent = "Not reachable (" + n.error + "): the load balancer skips this server until it answers again.";
+      box.appendChild(p); wrap.appendChild(box); return;
+    }
+    $("lbActive").textContent = n.active_s;
+    const big = document.createElement("div"); big.className = "big"; big.textContent = n.active_users;
+    const sub = document.createElement("div"); sub.className = "muted"; sub.textContent = n.active_users === 1 ? "user now" : "users now";
+    const share = total ? 100 * n.requests_1m / total : 0;
+    const bar = document.createElement("div"); bar.className = "bar"; const fill = document.createElement("div");
+    fill.style.width = share.toFixed(0) + "%"; bar.appendChild(fill);
+    const d = document.createElement("dl");
+    box.append(big, sub, bar, d);
+    [["Requests last minute", `${fmtInt(n.requests_1m)} (${share.toFixed(0)}%)`], ["Requests since start", fmtInt(n.requests_total)],
+     ["Running for", fmtAge(n.uptime_s)]].forEach(([k, v]) => {
+      const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; d.append(dt, dd);
+    });
+    const t = document.createElement("table"); t.style.marginTop = "10px";
+    t.innerHTML = '<thead><tr><th>User</th><th class="num">Req/min</th><th class="num">Last</th></tr></thead><tbody></tbody>';
+    const tb = t.querySelector("tbody");
+    if (!n.users.length) { const tr = document.createElement("tr"); const td = cell(tr, "Nobody right now", "muted"); td.colSpan = 3; tb.appendChild(tr); }
+    n.users.forEach(u => {
+      const tr = document.createElement("tr"); const td = cell(tr, u.address);
+      const s = document.createElement("div"); s.className = "muted"; s.textContent = u.what; td.appendChild(s);
+      cell(tr, fmtInt(u.requests_1m), "num"); cell(tr, u.last_s < 1 ? "now" : Math.round(u.last_s) + " s ago", "num"); tb.appendChild(tr);
+    });
+    box.appendChild(t); wrap.appendChild(box);
+  });
+}
+lbRefresh();
+setInterval(lbRefresh, 2000);
 </script>
 </body>
 </html>
