@@ -437,7 +437,7 @@ function backupSection(d) {
     if (e) {
       pairs.push(["Took", e.duration_s != null ? fmtAge(e.duration_s) : "-"]);
       if (job === "dump") pairs.push(["Size", fmtBytes(e.bytes)]);
-      if (job === "fetch") pairs.push(["Disk bk-01 used", fmtBytes(e.bytes)]);
+      if (job === "fetch") pairs.push(["Stored on bk-01", fmtBytes(e.bytes)]);
       pairs.push(["Result", e.message || "-"]);
     }
     dl(info, pairs);
