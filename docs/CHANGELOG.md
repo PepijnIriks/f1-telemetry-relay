@@ -2,6 +2,23 @@
 
 What changed in each version, in plain words. The details of every change are in the commits on GitHub.
 
+## v2.2 - December 2026
+
+### Archive after 30 days on a new backup server bk-01
+- **Retention:** every packet stays 30 days in the database. Then `f1-archive` on pg-01 (`server/f1_archive.py`,
+  every night at 03:30) writes the packets of that run to a compressed file (zstd, with sha256). The new backup
+  server **bk-01** (Mgmt tier, 10.10.3.30) fetches it, checks it and confirms; only then pg-01 removes the packets
+  from the database. Sessions, laps, corners and lap traces stay forever. Late data becomes a new part.
+- **Website can bring a race back:** `f1_restore_requests` (the read-only account may insert a run_id); bk-01
+  puts the packets in `f1_telemetry_restored` within a minute, for 7 days. New views `f1_telemetry_all` and
+  `f1_run_storage` (docs/DATA.md).
+- **`server/install-backup.sh`** (bk-01): data disk on `/srv/f1-archive`, timers (fetch 05:00, restore every
+  minute), firewall. Race files are made unchangeable (`chattr +i`); database dumps: 14 daily + 8 weekly.
+- **bk-01 pulls, pg-01 can never reach bk-01:** SSH account `f1archive` on pg-01 can only read the outbox
+  (`rrsync -ro`, only from bk-01); database account `f1_archiver` can only confirm files and restore packets.
+- **`install-educloud.sh`:** new step 7 (archive), `--archive-key`, `KEEP_DAYS` can be set; the nightly dump
+  also goes to bk-01.
+
 ## v2.1 - November 2026
 
 ### Game PC set up in one go

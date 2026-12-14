@@ -27,6 +27,7 @@ flowchart TB
         end
         subgraph MGMT [Mgmt 10.10.3.0/24]
             mon[mon-01 10.10.3.20<br/>Prometheus / Loki / Grafana]
+            bk[bk-01 10.10.3.30<br/>archive + backups]
         end
     end
     lanvr --> pglan --- pg
@@ -34,6 +35,7 @@ flowchart TB
     caddy --> web1 & web2
     web1 & web2 --> pg
     mon -. scrapes / admin dashboard .-> pg
+    bk -- "pulls archive + dumps (rsync/SSH, read-only)" --> pg
 ```
 
 | What | Where | Notes |
@@ -42,6 +44,7 @@ flowchart TB
 | web-01 / web-02 | 10.10.2.10 / 10.10.2.11, port 3000 (website), 3001 (admin panel) | The dashboard group's website (later) and the infra team's admin panel (`server/install-admin.sh`) |
 | **caddy-01** | 10.10.1.10 (DMZ) and **10.1.1.10** (LAN) | HTTPS + load balancing to web-01/02, Suricata IDS (`server/install-proxy.sh`). The internet reaches it through 145.220.72.237 |
 | mon-01 | 10.10.3.20 (Mgmt) | Monitoring and the admin dashboard ([ADMIN.md](ADMIN.md)) |
+| **bk-01** | 10.10.3.30 (Mgmt), 60 GB data volume on `/srv/f1-archive` | Races older than 30 days (compressed, kept forever) and the nightly dumps (`server/install-backup.sh`, see [bk-01](#bk-01-archive-and-backups)) |
 | **VPN for the game PC** | **145.220.72.237** (public IP of LAN) | Remote access VPN (L2TP/IPsec); clients get 10.1.2.2-10.1.2.8 |
 | VPN for admins | the same VPN on 145.220.72.237 | Admins use the game PC's VPN too: pg-01 and caddy-01 directly, web-01/02 via caddy-01 (`ssh -J`). The VPC VPN on 10.53.15.64 is switched off |
 | **Website** | **https://145-220-72-237.sslip.io** (public, no VPN) | Port forward 80/443 on 145.220.72.237 -> caddy-01 10.1.1.10; Let's Encrypt certificate. Also https://10.1.51.92 (Fontys-internal) |
@@ -64,6 +67,7 @@ user (the game PC: `f1rig`), so one can be removed without bothering the others.
 | | Mgmt tier | all |
 | | VPC VPN clients | 5432, 22 |
 | Mgmt (`acl-mgmt`) | VPC VPN clients | all |
+| | caddy-01 10.10.1.10 | 22 (SSH jump for admins to bk-01) |
 | | the whole VPC | 3100 (logs to Loki) |
 All tiers may send out (updates).
 
@@ -167,13 +171,82 @@ pg-01 is always on and the collector connects by itself. Useful commands, all on
 
 | | |
 |---|---|
-| `sudo f1-backup` | Make a backup now (also happens every night at 04:15) |
+| `sudo f1-backup` | Make a backup now (also happens every night at 04:15; bk-01 fetches a copy at 05:00) |
+| `sudo f1-archive --status` | How much is archived on bk-01, waiting to be fetched, restored for the website |
 | `sudo ls -lh /var/backups/f1` | List the backups (the last 14 days are kept) |
 | `df -h /var/lib/postgresql` | Free disk space |
 | `sudo systemctl status postgresql` | Is PostgreSQL running? |
 | `sudo -u postgres psql -d f1 -c "SELECT updated_at, info FROM f1_status"` | Heartbeat of the collector: is data coming in? |
 | `sudo ufw status` | Firewall rules |
 | `sudo apt update` then `sudo apt upgrade -y` | Updates (Ubuntu also installs security updates by itself) |
+
+## bk-01: archive and backups
+
+Every packet stays **30 days** in the database. After that it goes, compressed, to the backup server **bk-01**,
+and the database only keeps the small tables (sessions, laps, corners, lap traces): the website keeps working for
+every race, and the full packets of an old race can be brought back when the website asks for them.
+
+```mermaid
+sequenceDiagram
+    participant pg as pg-01
+    participant bk as bk-01
+    participant web as website
+    Note over pg: 03:30 f1-archive: runs older than 30 days -> outbox/runs/*.zst (+ sha256)
+    Note over pg: 04:15 f1-backup: dump -> /var/backups/f1 and outbox/dumps
+    bk->>pg: 05:00 rsync over SSH (key can only READ the outbox)
+    bk->>bk: check zstd + sha256, make the file unchangeable (chattr +i)
+    bk->>pg: f1_archive.confirmed_at = now()
+    Note over pg: next night 03:30: delete those packets, VACUUM (space is reused)
+    web->>pg: INSERT INTO f1_restore_requests (run_id)
+    bk->>pg: within a minute: COPY packets into f1_telemetry_restored (kept 7 days)
+```
+
+**Why bk-01 pulls:** pg-01 has no account or key on bk-01, so even someone who breaks into pg-01 cannot delete the
+backups. bk-01's SSH key on pg-01 can only read `/var/lib/f1-archive/outbox` (`rrsync -ro`, only from 10.10.3.30),
+and its database account `f1_archiver` can only confirm archive files and add restored packets.
+**Nothing is lost:** the packets leave the database only after bk-01 has checked its copy. Data that arrives late
+for an old race (it waited on the game PC) becomes a new part of that race.
+
+**Saves space:** deleted packets free their space inside PostgreSQL; new races reuse it, so the database stays
+at about one month of races. The nightly dumps get smaller too, and pg-01 can keep fewer of them itself.
+
+### Set up (once)
+1. **Educloud:** instance `bk-01` (Ubuntu 26.04, Small Instance, network `Mgmt`, IP `10.10.3.30`, data disk
+   Medium++ 60 GB). ACL `acl-mgmt`: add **TCP 22 from caddy-01 10.10.1.10/32**
+   (SSH jump for admins). bk-01 already reaches pg-01: `acl-app` lets the Mgmt tier in.
+2. **From your laptop** (VPN on), in the repository folder:
+   ```
+   scp server/install-educloud.sh server/f1_archive.py ubuntu@10.1.1.20:
+   scp -J ubuntu@10.1.1.10 -r server ubuntu@10.10.3.30:
+   ```
+3. **pg-01** (`ssh ubuntu@10.1.1.20`): `sudo bash install-educloud.sh` (adds the archive, the account
+   `f1archive` and the database login `f1_archiver`), then `sudo bash install-educloud.sh --show` for the
+   `f1_archiver` password.
+4. **bk-01** (`ssh -J ubuntu@10.1.1.10 ubuntu@10.10.3.30`): first `passwd` (the image has ubuntu/ubuntu), then
+   `sudo bash server/install-backup.sh`. It formats the empty data disk, asks the `f1_archiver` password, and at
+   the end prints a command with its SSH key.
+5. **pg-01:** run that command: `sudo bash install-educloud.sh --archive-key 'ssh-ed25519 AAAA... bk-01 f1 archive'`.
+6. **bk-01:** `sudo f1-backup-fetch` (first fetch), then `sudo f1-backup-status`.
+7. When bk-01 has had the dumps for a few days, pg-01 may keep fewer itself: `sudo KEEP_DAYS=3 bash install-educloud.sh` on **pg-01**.
+
+### Every day: nothing to do
+| Where | Command | |
+|---|---|---|
+| pg-01 | `sudo f1-archive --status` | Archived / waiting for bk-01 / restored |
+| pg-01 | `sudo f1-archive --dry-run` | What tonight's run would do |
+| pg-01 | `sudo journalctl -u f1-archive` | Log of the nightly archive run (03:30) |
+| bk-01 | `sudo f1-backup-status` | Disk space, number of race files and dumps, open requests |
+| bk-01 | `sudo journalctl -u f1-backup-fetch` | Log of the nightly fetch (05:00) |
+| bk-01 | `sudo journalctl -u f1-backup-restore` | Log of the restores for the website |
+| bk-01 | `ls -lh /srv/f1-archive/dumps/daily` | The database dumps (14 daily, 8 weekly in `../weekly`) |
+
+**Disk full?** Make the volume bigger in Educloud (Volumes > the data disk of bk-01 > Resize), then on **bk-01**
+`sudo resize2fs` followed by the disk name that `findmnt /srv/f1-archive` shows.
+
+**Put a whole dump back** (on **pg-01**, after copying it from bk-01 with `scp`):
+```
+sudo -u postgres pg_restore --dbname=f1 --no-owner --role=f1_relay <file name>.dump
+```
 
 ## A backup on another computer
 The nightly backups are on pg-01 itself. To keep a copy somewhere else, on **your own PC** (PowerShell, VPC VPN on):

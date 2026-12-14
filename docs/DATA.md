@@ -146,6 +146,8 @@ FROM f1_status;
 
 The table is stored **compressed** per week (TimescaleDB). You do not notice that: query it with normal SQL.
 Always filter on `run_id` (and `packet_id`): that is fast. Queries without such a filter read the whole history.
+Packets older than 30 days are no longer here (see [archive](#races-older-than-30-days-archive)); query
+`f1_telemetry_all` to also get the ones that were brought back.
 
 ### Reading values out of `payload`
 
@@ -175,6 +177,32 @@ import struct
 TEL = struct.Struct("<HfffBbHBBH4H4B4BH4f4B")       # 60 bytes per car
 speed, throttle, steer, brake, clutch, gear, rpm, drs, *rest = TEL.unpack_from(payload, 24 + player_idx * 60)
 ```
+
+## Races older than 30 days (archive)
+
+Every packet stays **30 days** in `f1_telemetry_raw`. After that the packets of a run go, compressed, to the backup
+server and leave the database. **Only `f1_telemetry_raw` changes:** `f1_sessions`, `f1_laps`, `f1_corners` and
+`f1_lap_traces` keep every race forever, so leaderboards, lap times and speed traces always work.
+
+| Table / view | What |
+|---|---|
+| `f1_run_storage` | Per run: `archived` (packets are on the backup server), `restored` (brought back), `restored_until`, `last_request` |
+| `f1_telemetry_all` | **Use this instead of `f1_telemetry_raw`**: the packets in the database plus the restored ones (column `restored`) |
+| `f1_restore_requests` | Ask for the packets of an archived run; `status` becomes `done` (or `not archived` / `error`, see `message`) |
+| `f1_telemetry_restored` | Packets brought back from the archive; removed again after 7 days (the archive keeps them) |
+| `f1_archive` | Bookkeeping: which parts of which run are in which file |
+
+Bring the packets of an archived run back (the account `f1_reader` may do this; it takes up to a minute):
+
+```sql
+INSERT INTO f1_restore_requests (run_id) VALUES ('<run_id>')
+ON CONFLICT (run_id) WHERE done_at IS NULL DO NOTHING;      -- asking twice does no harm
+
+SELECT status, message FROM f1_restore_requests WHERE run_id = '<run_id>' ORDER BY id DESC LIMIT 1;
+```
+
+On the website: show a button "load full telemetry" when `f1_run_storage.archived AND NOT restored`, insert the
+request, and poll the status every few seconds until it is `done`; then read from `f1_telemetry_all`.
 
 ## Useful queries
 
@@ -224,3 +252,4 @@ Races from before 2026 may be in the tables of an earlier collector (`f22_car_te
 |---|---|
 | `f1_upgrade_progress` | Bookkeeping of a database upgrade; not interesting for a dashboard |
 | `f1_telemetry_raw_old` | Only right after the compression upgrade: the old uncompressed copy, removed later |
+| `f1_archive`, `f1_restore_requests`, `f1_telemetry_restored`, `f1_run_storage`, `f1_telemetry_all` | The archive of races older than 30 days, see above |
