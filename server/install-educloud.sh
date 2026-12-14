@@ -353,7 +353,16 @@ cat > /usr/local/bin/f1-backup <<EOF
 # Backup of the F1 database (made by install-educloud.sh). Run by hand:  sudo f1-backup
 set -euo pipefail
 FILE="$BACKUP_DIR/f1-\$(date +%Y-%m-%d_%H%M).dump"
+START=\$(date +%s)
+# one line in f1_backup_log for the admin panel (only when the table exists; never stops the backup)
+note() {
+    # psql only fills in :'variables' in SQL it reads, not in -c, so the SQL goes in through stdin
+    printf '%s\n' "INSERT INTO f1_backup_log (host, job, ok, duration_s, bytes, message) SELECT 'pg-01', 'dump', :'ok'::boolean, :'dur'::real, NULLIF(:'size', '')::bigint, :'msg' WHERE to_regclass('f1_backup_log') IS NOT NULL;" \
+        | sudo -u postgres psql -qd $DB -v ok="\$1" -v dur="\$((\$(date +%s) - START))" -v size="\$2" -v msg="\$3" >/dev/null 2>&1 || true
+}
+trap 'note false "" "pg_dump failed"' ERR
 sudo -u postgres pg_dump --format=custom --file="\$FILE" $DB
+note true "\$(stat -c %s "\$FILE")" "\$(basename "\$FILE")"
 find "$BACKUP_DIR" -name 'f1-*.dump' -mtime +$KEEP_DAYS -delete
 # a copy for bk-01 (it fetches it at 05:00 and keeps it there); only the last 3 stay in the outbox
 if [ -d "$OUTBOX/dumps" ]; then

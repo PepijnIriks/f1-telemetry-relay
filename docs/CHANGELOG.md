@@ -18,6 +18,12 @@ What changed in each version, in plain words. The details of every change are in
   (`rrsync -ro`, only from bk-01); database account `f1_archiver` can only confirm files and restore packets.
 - **`install-educloud.sh`:** new step 7 (archive), `--archive-key`, `KEEP_DAYS` can be set; the nightly dump
   also goes to bk-01.
+- **Admin panel: "Backups & archive"** - the three nightly jobs (archive 03:30, backup 04:15, copy to bk-01 05:00,
+  server time UTC) with last and next run, a grid of the last 14 nights (done / failed / did not run, time of each
+  run), the size of every backup, the disk of bk-01, the dumps kept there, archived runs and restore requests. The
+  jobs write what they did into the new table `f1_backup_log`.
+- **Admin panel fix:** the table list only looks at the `public` schema; with TimescaleDB active it tried to count
+  `bgw_job` and the whole panel showed an error.
 
 ## v2.1 - November 2026
 

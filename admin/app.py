@@ -20,10 +20,12 @@ also asks /api/lb?via=lb through the load balancer: that one counts, so each ope
 import asyncio
 import collections
 import os
+import datetime as dt
 import socket
 import sys
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
@@ -45,6 +47,11 @@ RECENT_PACKETS = 500_000        # packets-per-minute chart: only the newest pack
 ACTIVE_S = 30                   # a user counts as "on this server" when Caddy sent one of their requests here this recently
 NOT_COUNTED = {"/health"}       # Caddy's health check; /api/lb only counts when it came through the load balancer
 STARTED = time.time()
+# Nightly backup jobs (systemd timers / cron, in the servers' own time zone: Educloud VMs run on UTC)
+SCHEDULE_TZ = os.environ.get("F1_SCHEDULE_TZ", "UTC")
+SCHEDULE = [("archive", "pg-01", "03:30", "Races older than 30 days -> compressed files for bk-01"),
+            ("dump", "pg-01", "04:15", "Full backup of the database (pg_dump)"),
+            ("fetch", "bk-01", "05:00", "bk-01 fetches, checks and confirms the files and dumps")]
 
 # What each table holds, for the "where is it stored" table
 TABLES = {
@@ -54,7 +61,70 @@ TABLES = {
     "f1_corners": "Per lap and official F1 corner: corner time, speeds, braking point",
     "f1_lap_traces": "Per lap: speed, throttle and brake every 2 metres",
     "f1_status": "Heartbeat of the collector on the game PC (every 30 seconds)",
+    "f1_archive": "Which parts of which run are archived on bk-01 (after 30 days)",
+    "f1_telemetry_restored": "Packets of archived runs, brought back for the website (7 days)",
+    "f1_restore_requests": "The website asking for an archived run",
+    "f1_backup_log": "What the backup jobs did and when (archive, dump, fetch)",
 }
+
+
+def next_runs(now):
+    """When each nightly job runs next (epoch seconds)."""
+    tz = ZoneInfo(SCHEDULE_TZ)
+    local = dt.datetime.fromtimestamp(now, tz)
+    out = []
+    for job, host, hhmm_, what in SCHEDULE:
+        hh, mm = map(int, hhmm_.split(":"))
+        t = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if t <= local:
+            t += dt.timedelta(days=1)
+        out.append({"job": job, "host": host, "at": hhmm_, "tz": SCHEDULE_TZ, "what": what, "next": t.timestamp()})
+    return out
+
+
+def backups(cur, present):
+    """Everything for the "Backups & archive" section (None when the archive is not installed yet)."""
+    if "f1_backup_log" not in present and "f1_archive" not in present:
+        return None
+    out = {"log": [], "archive": None, "recent_parts": [], "requests": []}
+    if "f1_backup_log" in present:
+        cur.execute("""SELECT extract(epoch FROM at), host, job, ok, duration_s, bytes, message, details
+                       FROM f1_backup_log WHERE at > now() - interval '15 days' ORDER BY at""")
+        out["log"] = [{"t": float(r[0]), "host": r[1], "job": r[2], "ok": r[3], "duration_s": r[4], "bytes": r[5],
+                       "message": r[6] or "", "details": r[7] if r[2] != "fetch" else None} for r in cur.fetchall()]
+        # dump lists and disk of bk-01: only from its newest fetch (they are long)
+        cur.execute("""SELECT details FROM f1_backup_log WHERE host = 'bk-01' AND job = 'fetch' AND ok AND details IS NOT NULL
+                       ORDER BY at DESC LIMIT 1""")
+        r = cur.fetchone()
+        out["bk01"] = r[0] if r else None
+    if "f1_archive" in present:
+        cur.execute("""SELECT count(*) FILTER (WHERE deleted_at IS NOT NULL),
+                              coalesce(sum(rows) FILTER (WHERE deleted_at IS NOT NULL), 0),
+                              coalesce(sum(bytes) FILTER (WHERE deleted_at IS NOT NULL), 0),
+                              count(DISTINCT run_id) FILTER (WHERE deleted_at IS NOT NULL),
+                              count(*) FILTER (WHERE confirmed_at IS NULL),
+                              count(*) FILTER (WHERE confirmed_at IS NOT NULL AND deleted_at IS NULL)
+                       FROM f1_archive""")
+        r = cur.fetchone()
+        r = [int(x or 0) for x in r]                         # sum() of bigint is a Decimal: not JSON
+        out["archive"] = {"parts": r[0], "packets": r[1], "bytes": r[2], "runs": r[3], "waiting": r[4], "to_delete": r[5]}
+        cur.execute("""SELECT a.run_id, a.part, a.rows, a.bytes, extract(epoch FROM a.exported_at),
+                              extract(epoch FROM a.confirmed_at), extract(epoch FROM a.deleted_at), s.driver, s.track_id
+                       FROM f1_archive a LEFT JOIN f1_sessions s ON s.run_id = a.run_id
+                       ORDER BY a.exported_at DESC LIMIT 8""")
+        out["recent_parts"] = [{"run": r[0], "part": r[1], "rows": r[2], "bytes": r[3], "exported": float(r[4] or 0),
+                                "confirmed": float(r[5]) if r[5] else None, "deleted": float(r[6]) if r[6] else None,
+                                "driver": r[7] or "", "track": TRACKS.get(r[8], "") if r[8] is not None else ""}
+                               for r in cur.fetchall()]
+    if "f1_telemetry_restored" in present:
+        cur.execute("SELECT count(DISTINCT run_id), count(*) FROM f1_telemetry_restored")
+        out["restored_runs"], out["restored_packets"] = cur.fetchone()
+    if "f1_restore_requests" in present:
+        cur.execute("""SELECT run_id, status, message, extract(epoch FROM requested_at), extract(epoch FROM done_at), requested_by
+                       FROM f1_restore_requests ORDER BY id DESC LIMIT 6""")
+        out["requests"] = [{"run": r[0], "status": r[1], "message": r[2] or "", "asked": float(r[3]),
+                            "done": float(r[4]) if r[4] else None, "by": r[5]} for r in cur.fetchall()]
+    return out
 
 
 def who(addr):
@@ -89,7 +159,8 @@ def collect():
                                   coalesce((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false),
                                   pg_database_size(current_database()), now()""")
             db, srv_addr, srv_port, version, ssl, db_size, now = cur.fetchone()
-            cur.execute("SELECT relname FROM pg_stat_user_tables")
+            # only the F1 tables in "public" (TimescaleDB and other extensions have their own schemas)
+            cur.execute("SELECT relname FROM pg_stat_user_tables WHERE schemaname = 'public'")
             present = {r[0] for r in cur.fetchall()}
 
             heartbeat = None
@@ -132,12 +203,13 @@ def collect():
 
             cur.execute("""SELECT relname, greatest(n_live_tup, n_tup_ins - n_tup_del), n_tup_ins,
                                   pg_total_relation_size(relid)
-                           FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC""")
+                           FROM pg_stat_user_tables WHERE schemaname = 'public'
+                           ORDER BY pg_total_relation_size(relid) DESC""")
             tables = [{"table": r[0], "rows": r[1], "added": r[2], "bytes": r[3],
                        "holds": TABLES.get(r[0], "")} for r in cur.fetchall()]
             for t in tables:                       # small tables: exact count (the statistics lag behind there)
                 if t["bytes"] < 8 * 1024 ** 2 and t["table"].replace("_", "").isalnum():
-                    cur.execute(f'SELECT count(*) FROM "{t["table"]}"')
+                    cur.execute(f'SELECT count(*) FROM public."{t["table"]}"')
                     t["rows"] = cur.fetchone()[0]
 
             runs = []
@@ -152,6 +224,7 @@ def collect():
                          "session": SESSION_TYPES.get(r[3], "?"), "packets": r[4] or 0,
                          "start": float(r[5] or 0), "last": float(r[6] or 0), "laps": r[7], "best_ms": r[8]}
                         for r in cur.fetchall()]
+            backup = backups(cur, present)
         conn.rollback()
     finally:
         conn.close()
@@ -161,6 +234,7 @@ def collect():
                      "tls": bool(ssl), "size_bytes": db_size, "storage_gb": STORAGE_GB},
         "heartbeat": heartbeat, "last_packet_age_s": last_packet_age, "connections": connections,
         "per_minute": per_minute, "packet_types": packet_types, "tables": tables, "runs": runs,
+        "backups": backup, "schedule": next_runs(time.time()),
     }
 
 
