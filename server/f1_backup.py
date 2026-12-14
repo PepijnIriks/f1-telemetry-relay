@@ -151,18 +151,57 @@ def keep_dumps():
         os.remove(d)
 
 
+def dump_list(folder):
+    out = []
+    for d in sorted(glob.glob(os.path.join(folder, "f1-*.dump")), key=os.path.getmtime, reverse=True):
+        st = os.stat(d)
+        out.append({"name": os.path.basename(d), "bytes": st.st_size, "time": st.st_mtime})
+    return out
+
+
+def note(ok, started, message, details=None):
+    """One line in f1_backup_log on pg-01 (admin panel). bk-01 may only INSERT there."""
+    try:
+        conn = db()
+        with conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO f1_backup_log (host, job, ok, duration_s, bytes, message, details)
+                           VALUES ('bk-01', 'fetch', %s, %s, %s, %s, %s)""",
+                        (ok, round(dt.datetime.now().timestamp() - started, 1), du(ROOT), message,
+                         json.dumps(details) if details else None))
+        conn.close()
+    except Exception as e:
+        log(f"[!] could not write f1_backup_log on pg-01: {str(e).strip()[:200]}")
+
+
 def fetch():
+    started = dt.datetime.now().timestamp()
     log(f"Fetching from pg-01 ({PG_HOST})")
-    rsync("runs/", RUNS)
-    rsync("dumps/", DAILY)
-    conn = db()
-    ok, bad = verify_runs(conn)
-    conn.close()
-    keep_dumps()
-    free = shutil.disk_usage(ROOT).free / 1024 ** 3
+    try:
+        before = set(os.listdir(DAILY)) if os.path.isdir(DAILY) else set()
+        rsync("runs/", RUNS)
+        rsync("dumps/", DAILY)
+        new_dumps = sorted(set(os.listdir(DAILY)) - before - {".rsync-partial"})
+        conn = db()
+        ok, bad = verify_runs(conn)
+        conn.close()
+        keep_dumps()
+    except Exception as e:
+        log(f"[X] {e}")
+        note(False, started, str(e)[:300])
+        sys.exit(1)
+    u = shutil.disk_usage(ROOT)
+    free = u.free / 1024 ** 3
+    msg = f"{ok} race file(s) confirmed, {len(new_dumps)} new dump(s)" + (f", {bad} damaged" if bad else "")
     log(f"Done: {ok} new race file(s) confirmed, {bad} damaged, {free:.1f} GB free on {ROOT}")
     if free < 5:
         log("[!] Less than 5 GB free on the archive disk: make the volume bigger in Educloud")
+    note(not bad, started, msg, {
+        "confirmed": ok, "damaged": bad, "new_dumps": new_dumps,
+        "disk_total": u.total, "disk_used": u.used, "disk_free": u.free,
+        "race_files": len(glob.glob(os.path.join(RUNS, "*.zst"))), "race_bytes": du(RUNS),
+        "daily": dump_list(DAILY), "weekly": dump_list(WEEKLY),
+        "keep_daily_days": DAILY_DAYS, "keep_weeks": WEEKS,
+    })
     if bad:
         sys.exit(1)
 

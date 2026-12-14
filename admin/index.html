@@ -139,6 +139,28 @@
   .node dl { margin-top: 10px; }
   .node table { margin-top: 10px; }
 
+  /* ---------- backups ---------- */
+  .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; margin-bottom: 18px; }
+  @media (max-width: 900px) { .steps { grid-template-columns: 1fr; gap: 12px; } .step::after { display: none; } }
+  .step { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+          background: rgba(255, 255, 255, .012); }
+  .step::after { content: "→"; position: absolute; right: -21px; top: 50%; transform: translateY(-50%);
+                 color: var(--text-3); font-size: 16px; }
+  .step:last-child::after { display: none; }
+  .step.ok { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
+  .step.bad { border-color: rgba(239, 68, 68, .55); background: rgba(239, 68, 68, .04); }
+  .step.late { border-color: color-mix(in srgb, var(--warning) 45%, var(--line)); }
+  .step h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 9px; }
+  .step h3 .host { margin-left: auto; font: 600 11px/1 var(--mono); color: var(--text-2); padding: 4px 8px;
+                   border-radius: 999px; background: var(--surface-3); }
+  .step .what { color: var(--text-3); font-size: 12px; margin: 4px 0 10px; }
+  .step .when { font-family: var(--mono); font-size: 24px; font-weight: 600; line-height: 1.1; }
+  .step .when small { font-size: 12px; color: var(--text-2); font-weight: 500; margin-left: 6px; }
+  .step dl { margin-top: 10px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--text-3); font-size: 12px; margin: 6px 0 0; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  #bkChart svg { height: auto; }
+
   /* ---------- misc ---------- */
   .error { display: none; align-items: center; gap: 12px; background: rgba(239, 68, 68, .1); border: 1px solid rgba(239, 68, 68, .55);
            border-radius: var(--radius); padding: 12px 16px; color: #ffd4d4; }
@@ -227,6 +249,43 @@
     <div class="tw">
       <table id="runs"><thead><tr><th>Last data</th><th>Driver</th><th>Track</th><th>Session</th><th class="num">Laps</th>
         <th class="num">Best lap</th><th class="num">Packets</th><th class="num">Duration</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- backups -->
+  <section class="card" id="backupCard">
+    <div class="card-h"><h2>Backups &amp; archive</h2><span class="aside">pg-01 → bk-01 · times in your own time zone</span></div>
+    <div id="bkNone" class="muted" style="display:none">The archive is not installed yet: run <code>install-educloud.sh</code>
+      on pg-01 (docs/EDUCLOUD.md, "bk-01").</div>
+    <div id="bkBody">
+      <div class="steps" id="bkSteps"></div>
+      <div class="card-h" style="margin-top:4px"><h2>Last 14 nights</h2><span class="aside">bars: size of the database backup</span></div>
+      <div class="chart" id="bkChart"><svg role="img" aria-label="Backup jobs of the last 14 nights"></svg><div class="tip" id="bkTip"></div></div>
+      <div class="legend"><span><i style="background:var(--good)"></i>done</span><span><i style="background:var(--critical)"></i>failed</span>
+        <span><i style="background:var(--surface-3)"></i>did not run</span><span><i style="border:1px dashed var(--text-3)"></i>later tonight</span>
+        <span><i style="background:var(--series-1)"></i>backup size</span></div>
+      <div class="grid halves" style="margin-top:20px">
+        <div>
+          <div class="card-h"><h2>Archive (races older than 30 days)</h2></div>
+          <dl id="bkArchive"></dl>
+          <div class="card-h" style="margin-top:18px"><h2>Disk of bk-01</h2><span class="aside" id="bkDiskTxt"></span></div>
+          <div class="bar" id="bkDiskWrap"><div id="bkDisk"></div></div>
+        </div>
+        <div>
+          <div class="card-h"><h2>Database backups on bk-01</h2><span class="aside" id="bkKeep"></span></div>
+          <div class="tw"><table id="bkDumps"><thead><tr><th>Backup</th><th>Kept</th><th class="num">Made</th><th class="num">Size</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+      <div class="grid halves" style="margin-top:20px">
+        <div>
+          <div class="card-h"><h2>Latest archived runs</h2></div>
+          <div class="tw"><table id="bkParts"><thead><tr><th>Run</th><th class="num">Packets</th><th class="num">File</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+        </div>
+        <div>
+          <div class="card-h"><h2>Restore requests (website)</h2></div>
+          <div class="tw"><table id="bkReq"><thead><tr><th>Run</th><th>Status</th><th class="num">Asked</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -349,6 +408,148 @@ function chart(perMinute, now) {
   });
 }
 
+// ---------------------------------------------------------------- backups & archive
+const JOBS = [["archive", "Archive", "pg-01"], ["dump", "Database backup", "pg-01"], ["fetch", "Copy to bk-01", "bk-01"]];
+const dayKey = t => { const d = new Date(t * 1000); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); };
+const clock = t => new Date(t * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+function untilTxt(s) { if (s < 3600) return "in " + Math.max(1, Math.round(s / 60)) + " min"; return "in " + (s / 3600).toFixed(1) + " h"; }
+
+function backupSection(d) {
+  const b = d.backups;
+  $("bkNone").style.display = b ? "none" : "block"; $("bkBody").style.display = b ? "block" : "none";
+  if (!b) return;
+  const now = d.generated, log = b.log || [];
+  const last = job => [...log].reverse().find(e => e.job === job);
+
+  // the three steps of the night, with last and next run
+  const steps = $("bkSteps"); steps.replaceChildren();
+  JOBS.forEach(([job, title]) => {
+    const sch = d.schedule.find(s => s.job === job) || {}, e = last(job);
+    const stale = !e || now - e.t > 26 * 3600;                       // should have run in the last night
+    const box = h("div", "step " + (e && !e.ok ? "bad" : stale ? "late" : "ok"));
+    const head = h("h3"), dot = h("span", "dot");
+    dot.style.background = e && !e.ok ? "var(--critical)" : stale ? "var(--warning)" : "var(--good)";
+    head.append(dot, h("span", null, title), h("span", "host", sch.host || ""));
+    const when = h("div", "when", sch.next ? clock(sch.next) : "-");
+    when.appendChild(h("small", null, sch.next ? "next run, " + untilTxt(sch.next - now) : ""));
+    const info = h("dl");
+    const pairs = [["Last run", e ? fmtTime(e.t) + (e.ok ? "" : "  FAILED") : "never"]];
+    if (e) {
+      pairs.push(["Took", e.duration_s != null ? fmtAge(e.duration_s) : "-"]);
+      if (job === "dump") pairs.push(["Size", fmtBytes(e.bytes)]);
+      if (job === "fetch") pairs.push(["Disk bk-01 used", fmtBytes(e.bytes)]);
+      pairs.push(["Result", e.message || "-"]);
+    }
+    dl(info, pairs);
+    box.append(head, h("div", "what", sch.what || ""), when, info);
+    steps.appendChild(box);
+  });
+
+  backupChart(log, now, d.schedule);
+
+  // archive numbers
+  const a = b.archive || {}, raw = (d.tables.find(t => t.table === "f1_telemetry_raw") || {}).bytes;
+  dl("bkArchive", [
+    ["Raw packets in the database", fmtBytes(raw) + "  (last 30 days)"],
+    ["Archived on bk-01", `${fmtInt(a.runs)} runs · ${fmtInt(a.packets)} packets · ${fmtBytes(a.bytes)}`],
+    ["Waiting for bk-01 to fetch", fmtInt(a.waiting) + " parts"],
+    ["Removed from the database tonight", fmtInt(a.to_delete) + " parts (bk-01 has them)"],
+    ["Brought back for the website", `${fmtInt(b.restored_runs)} runs · ${fmtInt(b.restored_packets)} packets (7 days)`],
+  ]);
+
+  // bk-01 disk + its dumps (from its newest fetch)
+  const bk = b.bk01;
+  if (bk && bk.disk_total) {
+    const pct = 100 * bk.disk_used / bk.disk_total;
+    bar($("bkDiskWrap"), $("bkDisk"), pct);
+    $("bkDiskTxt").textContent = `${fmtBytes(bk.disk_used)} of ${fmtBytes(bk.disk_total)} · ${fmtBytes(bk.disk_free)} free · race files ${fmtBytes(bk.race_bytes)}`;
+    $("bkKeep").textContent = `${bk.keep_daily_days} daily + ${bk.keep_weeks} weekly`;
+  } else { bar($("bkDiskWrap"), $("bkDisk"), 0); $("bkDiskTxt").textContent = "bk-01 has not reported yet"; }
+  const dumps = bk ? [...(bk.daily || []).map(x => ({...x, kept: "daily"})), ...(bk.weekly || []).map(x => ({...x, kept: "weekly"}))] : [];
+  dumps.sort((x, y) => y.time - x.time);
+  fillTable("bkDumps", dumps.slice(0, 12), (tr, x) => {
+    cell(tr, x.name, "code"); cell(tr, null).appendChild(h("span", "chip", x.kept));
+    cell(tr, fmtTime(x.time), "num"); cell(tr, fmtBytes(x.bytes), "num");
+  });
+
+  fillTable("bkParts", b.recent_parts || [], (tr, p) => {
+    withSub(cell(tr, (p.driver || p.run) + (p.part > 1 ? " · part " + p.part : ""), "code"), [p.track, fmtTime(p.exported)].filter(Boolean).join(" · "));
+    cell(tr, fmtInt(p.rows), "num"); cell(tr, fmtBytes(p.bytes), "num");
+    const st = p.deleted ? ["on bk-01 only", "--good"] : p.confirmed ? ["on bk-01, removed tonight", "--series-1"] : ["waiting for bk-01", "--warning"];
+    const chip = h("span", "chip", st[0]); chip.style.color = `var(${st[1]})`; cell(tr, null).appendChild(chip);
+  });
+  fillTable("bkReq", b.requests || [], (tr, r) => {
+    withSub(cell(tr, r.run, "code"), r.message);
+    const col = r.status === "done" ? "--good" : r.status === "error" ? "--critical" : r.done ? "--text-2" : "--warning";
+    const chip = h("span", "chip", r.status); chip.style.color = `var(${col})`; cell(tr, null).appendChild(chip);
+    cell(tr, fmtTime(r.asked), "num");
+  });
+}
+
+function backupChart(log, now, schedule) {
+  const days = [], today = new Date(now * 1000); today.setHours(12, 0, 0, 0);
+  for (let i = 13; i >= 0; i--) { const t = new Date(today); t.setDate(t.getDate() - i); days.push(t); }
+  const cellOf = {};                                   // job|day -> newest entry of that day
+  log.forEach(e => { cellOf[e.job + "|" + dayKey(e.t)] = e; });
+  const svg = $("bkChart").querySelector("svg"), W = svg.clientWidth || 900;
+  const pad = {l: 168, r: 8, t: 6}, rowH = 30, gap = 6, barsH = 64, labelH = 22;
+  const H = pad.t + JOBS.length * (rowH + gap) + 10 + barsH + labelH;
+  const cw = (W - pad.l - pad.r) / days.length, ns = "http://www.w3.org/2000/svg";
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px"; svg.replaceChildren();
+  const el = (n, a, text) => { const e = document.createElementNS(ns, n); for (const k in a) if (a[k] != null) e.setAttribute(k, a[k]); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  const mono = "ui-monospace, Consolas, monospace", tip = $("bkTip");
+  const showTip = (ev, lines) => {
+    const box = $("bkChart").getBoundingClientRect();
+    tip.replaceChildren(...lines.flatMap((l, i) => i ? [h("br"), document.createTextNode(l)] : [h("b", null, l)]));
+    tip.style.display = "block";
+    tip.style.left = Math.min(ev.clientX - box.left + 12, box.width - tip.offsetWidth - 4) + "px";
+    tip.style.top = (ev.clientY - box.top - 20 - tip.offsetHeight) + "px";
+  };
+  const todayKey = dayKey(now);
+  JOBS.forEach(([job, title, host], r) => {
+    const y = pad.t + r * (rowH + gap);
+    el("text", {x: 0, y: y + rowH / 2 + 4, fill: "#9aa0a8", "font-size": 12}, title);
+    el("text", {x: pad.l - 10, y: y + rowH / 2 + 4, fill: "#6b7178", "font-size": 10, "text-anchor": "end", "font-family": mono}, host);
+    days.forEach((day, i) => {
+      const k = dayKey(day.getTime() / 1000), e = cellOf[job + "|" + k], x = pad.l + i * cw + 2, w = cw - 4;
+      const sch = schedule.find(s => s.job === job);
+      const pending = !e && k === todayKey && sch && dayKey(sch.next) === todayKey;
+      const rect = el("rect", {x, y, width: w, height: rowH, rx: 5,
+        fill: e ? (e.ok ? "#1fbf4a" : "#ef4444") : pending ? "transparent" : "#24272c",
+        "fill-opacity": e ? .85 : 1, stroke: pending ? "#6b7178" : "none", "stroke-dasharray": pending ? "3 3" : null});
+      if (e && w > 34) el("text", {x: x + w / 2, y: y + rowH / 2 + 4, "text-anchor": "middle", fill: "#0b0c0e",
+                                   "font-size": 11, "font-weight": 700, "font-family": mono, "pointer-events": "none"}, clock(e.t));
+      rect.addEventListener("mousemove", ev => showTip(ev, e
+        ? [`${title} · ${day.toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short"})} ${clock(e.t)}`,
+           (e.ok ? "done" : "FAILED") + (e.duration_s != null ? " in " + fmtAge(e.duration_s) : ""),
+           ...(job === "dump" ? ["size " + fmtBytes(e.bytes)] : []), e.message]
+        : [`${title} · ${day.toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short"})}`,
+           pending ? "runs at " + clock(sch.next) : "did not run (no entry)"]));
+      rect.addEventListener("mouseleave", () => tip.style.display = "none");
+    });
+  });
+  // dump size per night
+  const by = pad.t + JOBS.length * (rowH + gap) + 10;
+  const sizes = days.map(day => (cellOf["dump|" + dayKey(day.getTime() / 1000)] || {}).bytes || 0);
+  const max = Math.max(1, ...sizes);
+  el("line", {x1: pad.l, x2: W - pad.r, y1: by + barsH, y2: by + barsH, stroke: "#34383f"});
+  el("text", {x: 0, y: by + barsH / 2 + 4, fill: "#9aa0a8", "font-size": 12}, "Backup size");
+  el("text", {x: pad.l - 10, y: by + 10, fill: "#6b7178", "font-size": 10, "text-anchor": "end", "font-family": mono}, fmtBytes(max));
+  sizes.forEach((v, i) => {
+    const hh = v ? Math.max(2, barsH * v / max) : 0, x = pad.l + i * cw + cw * .2, w = cw * .6;
+    if (hh) el("rect", {x, y: by + barsH - hh, width: w, height: hh, rx: 3, fill: "#3a9bf0", opacity: .9});
+    const hit = el("rect", {x: pad.l + i * cw, y: by, width: cw, height: barsH, fill: "transparent"});
+    hit.addEventListener("mousemove", ev => showTip(ev, [days[i].toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short"}),
+                                                     v ? "backup " + fmtBytes(v) : "no backup"]));
+    hit.addEventListener("mouseleave", () => tip.style.display = "none");
+  });
+  days.forEach((day, i) => {
+    if (cw < 34 && i % 2) return;
+    el("text", {x: pad.l + i * cw + cw / 2, y: H - 6, "text-anchor": "middle", fill: dayKey(day.getTime() / 1000) === todayKey ? "#eceef1" : "#6b7178",
+                "font-size": 11, "font-family": mono}, day.toLocaleDateString("en-GB", {day: "2-digit", month: "2-digit"}));
+  });
+}
+
 let lastData = null;
 async function refresh() {
   let d;
@@ -404,6 +605,7 @@ async function refresh() {
   });
 
   chart(d.per_minute, d.generated);
+  backupSection(d);
 
   fillTable("tables", d.tables, (tr, t) => {
     withSub(cell(tr, t.table, "code"), t.holds); cell(tr, fmtInt(t.rows), "num"); cell(tr, fmtBytes(t.bytes), "num");
@@ -427,7 +629,8 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 5000);
-let resizeT; addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => lastData && chart(lastData.per_minute, lastData.generated), 150); });
+let resizeT; addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (!lastData) return; chart(lastData.per_minute, lastData.generated);
+  if (lastData.backups) backupChart(lastData.backups.log || [], lastData.generated, lastData.schedule); }, 150); });
 
 // ---- Load balancer card: both servers directly (Caddy: /admin/node/1/ and /admin/node/2/), plus one request
 //      through the load balancer to see where it sends you right now

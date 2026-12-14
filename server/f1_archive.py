@@ -93,6 +93,21 @@ CREATE TABLE IF NOT EXISTS f1_restore_requests (
 -- at most one open request per run (the website can use INSERT ... ON CONFLICT DO NOTHING)
 CREATE UNIQUE INDEX IF NOT EXISTS f1_restore_requests_open ON f1_restore_requests (run_id) WHERE done_at IS NULL;
 
+-- What the backup jobs did and when (admin panel: "Backups & archive")
+CREATE TABLE IF NOT EXISTS f1_backup_log (
+    id         BIGSERIAL PRIMARY KEY,
+    at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    host       TEXT NOT NULL,                -- pg-01 / bk-01
+    job        TEXT NOT NULL,                -- archive / dump / fetch
+    ok         BOOLEAN NOT NULL,
+    duration_s REAL,
+    bytes      BIGINT,
+    message    TEXT,
+    details    JSONB
+);
+CREATE INDEX IF NOT EXISTS f1_backup_log_at_idx ON f1_backup_log (at);
+DELETE FROM f1_backup_log WHERE at < now() - interval '90 days';
+
 -- Every packet, whether it is still in the database or was brought back from the archive
 CREATE OR REPLACE VIEW f1_telemetry_all AS
     SELECT {COLS}, false AS restored FROM {RAW}
@@ -116,12 +131,14 @@ GRANTS = {
     # read-only accounts (dashboard group, admin panel, Grafana) may see everything about the archive
     "f1_reader": [
         "GRANT SELECT ON f1_archive, f1_telemetry_restored, f1_restore_requests, f1_telemetry_all, f1_run_storage TO {r}",
+        "GRANT SELECT ON f1_backup_log TO {r}",
         # ... and ask for an archived run (only the run_id column, nothing else)
         "GRANT INSERT (run_id) ON f1_restore_requests TO {r}",
         "GRANT USAGE ON SEQUENCE f1_restore_requests_id_seq TO {r}",
     ],
     "f1_monitor": [
         "GRANT SELECT ON f1_archive, f1_telemetry_restored, f1_restore_requests, f1_telemetry_all, f1_run_storage TO {r}",
+        "GRANT SELECT ON f1_backup_log TO {r}",
     ],
     "f1_relay": [
         "GRANT SELECT ON f1_archive, f1_telemetry_restored, f1_restore_requests, f1_telemetry_all, f1_run_storage TO {r}",
@@ -135,6 +152,8 @@ GRANTS = {
         "GRANT SELECT ON f1_restore_requests TO {r}",
         "GRANT UPDATE (status, done_at, message) ON f1_restore_requests TO {r}",
         "GRANT SELECT (run_id), INSERT ON f1_telemetry_restored TO {r}",
+        "GRANT INSERT ON f1_backup_log TO {r}",                # bk-01 notes its nightly fetch
+        "GRANT USAGE ON SEQUENCE f1_backup_log_id_seq TO {r}",
     ],
 }
 
@@ -162,6 +181,18 @@ def setup(conn):
                 continue
             for s in stmts:
                 cur.execute(s.format(r=role))
+
+
+def note(conn, job, ok, duration_s, nbytes=None, message=None, details=None):
+    """One line in f1_backup_log (shown in the admin panel). Never stops the job when it fails."""
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO f1_backup_log (host, job, ok, duration_s, bytes, message, details)
+                           VALUES ('pg-01', %s, %s, %s, %s, %s, %s)""",
+                        (job, ok, duration_s, nbytes, message, json.dumps(details) if details else None))
+    except Exception as e:
+        conn.rollback()
+        log(f"[!] could not write f1_backup_log: {e}")
 
 
 def file_name(run_id, part):
@@ -336,6 +367,7 @@ def export(conn, run_id, part, n, lo, hi):
 
 
 def nightly(conn, dry):
+    started = dt.datetime.now().timestamp()
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=ARCHIVE_DAYS)
     log(f"Archive run: packets of runs that ended before {cutoff:%Y-%m-%d %H:%M} UTC ({ARCHIVE_DAYS} days)")
     setup(conn)
@@ -353,6 +385,8 @@ def nightly(conn, dry):
     if not todo:
         log("No new runs to archive.")
     total_rows = total_bytes = 0
+    errors = []
+    exported = []
     for run_id, part, n, lo, hi in todo:
         if dry:
             log(f"would archive {run_id} part {part}: {n:,} packets")
@@ -364,12 +398,20 @@ def nightly(conn, dry):
             rows, size = export(conn, run_id, part, n, lo, hi)
         except Exception as e:
             log(f"[X] {run_id} part {part}: {e}")
+            errors.append(f"{run_id} part {part}: {e}")
             continue
         total_rows += rows
         total_bytes += size
+        exported.append({"run": run_id, "part": part, "rows": rows, "bytes": size})
         log(f"{run_id} part {part}: {rows:,} packets -> {size / 1024 ** 2:.1f} MB, waiting for bk-01")
     if total_rows:
         log(f"Exported {total_rows:,} packets into {gb(total_bytes)} of files.")
+    if not dry:
+        msg = (f"{len(exported)} part(s) exported, {removed:,} packets removed from the database"
+               + (f", {len(errors)} error(s)" if errors else ""))
+        note(conn, "archive", not errors, round(dt.datetime.now().timestamp() - started, 1), total_bytes, msg,
+             {"exported": exported[:50], "removed_packets": removed, "removed_restored": removed_restored,
+              "errors": errors[:20], "archive_days": ARCHIVE_DAYS})
     log("Done.")
 
 
