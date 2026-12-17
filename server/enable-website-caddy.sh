@@ -9,8 +9,10 @@
 #   - BEZOEKERS (https://145-220-72-237.sslip.io en alle andere adressen): alleen kijken. Elk verzoek dat iets
 #     wijzigt (alles behalve GET/HEAD/OPTIONS) krijgt 403, en de knoppen "New session" / "Start your session" /
 #     "Change driver" zijn verborgen (extra CSS-regel bovenop hun eigen style.css).
-#   - RIG (https://10.1.1.10/): de volledige website, dus ook "Who's driving?". Alleen vanaf de VPN (10.1.2.0/24)
-#     en met login "rig". Vul dat wachtwoord alleen op de rig in.
+#   - RIG (zelfde adres): de volledige website, dus ook "Who's driving?". Open op de rig één keer
+#     https://145-220-72-237.sslip.io/rig en log in als "rig". De browser krijgt dan een cookie met een
+#     geheime code (een jaar geldig) en is vanaf dat moment de rig. --new-password maakt ook een nieuwe code,
+#     zodat alle eerder ingelogde browsers weer gewone bezoekers zijn.
 #   - /api/listener* beantwoordt Caddy zelf met "listener draait" (dat endpoint zou een UDP-listener op de
 #     webserver starten; niet nodig, de data komt via f1-bridge uit onze database).
 #   - round robin naar web-01 en web-02 poort 3000, health check op /api/health
@@ -23,6 +25,8 @@ set -euo pipefail
 
 CF=/etc/caddy/Caddyfile
 RIG_USERS=/etc/caddy/rig-users.caddy
+RIG_MATCH=/etc/caddy/rig-match.caddy      # wie is de rig: de cookie met de geheime code
+RIG_COOKIE=/etc/caddy/rig-cookie.caddy    # die cookie zetten na het inloggen op /rig
 
 if [[ ! -s $RIG_USERS || "${1:-}" == "--new-password" ]]; then
   echo "Kies een wachtwoord voor de rig-versie van de website (gebruiker: rig, minstens 12 tekens)."
@@ -33,17 +37,25 @@ if [[ ! -s $RIG_USERS || "${1:-}" == "--new-password" ]]; then
   HASH=$(caddy hash-password --plaintext "$PW")
   unset PW PW2
   ( umask 027; printf 'rig %s\n' "$HASH" > $RIG_USERS )
+  rm -f $RIG_MATCH $RIG_COOKIE
 fi
-chown root:caddy $RIG_USERS
-chmod 640 $RIG_USERS
+if [[ ! -s $RIG_MATCH || ! -s $RIG_COOKIE ]]; then
+  CODE=$(openssl rand -hex 32)
+  ( umask 027
+    printf '@website_rig header Cookie *f1rig=%s*\n' "$CODE" > $RIG_MATCH
+    printf 'header Set-Cookie "f1rig=%s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$CODE" > $RIG_COOKIE )
+  unset CODE
+fi
+chown root:caddy $RIG_USERS $RIG_MATCH $RIG_COOKIE
+chmod 640 $RIG_USERS $RIG_MATCH $RIG_COOKIE
 
 BACKUP=$CF.bak-$(date +%Y%m%d-%H%M%S)
 cp -a $CF $BACKUP
 echo "Back-up: $BACKUP"
 
-python3 - "$CF" "$RIG_USERS" <<'PY'
+python3 - "$CF" "$RIG_USERS" "$RIG_MATCH" "$RIG_COOKIE" <<'PY'
 import re, sys
-path, rig_users = sys.argv[1:3]
+path, rig_users, rig_match, rig_cookie = sys.argv[1:5]
 text = open(path, encoding="utf-8").read()
 END = "# END website (enable-website-caddy.sh)"
 patterns = [
@@ -81,10 +93,7 @@ def indent(s, n):
 block = f"""# Website of the dashboard group (web-01 + web-02, port 3000), in two versions.
 # /api/listener would start a UDP listener on the web server. Not needed: the data comes from
 # database f1 via f1-bridge. Caddy answers it itself, so the 'Who's driving?' dialog still works.
-@website_rig {{
-	host 10.1.1.10
-	remote_ip 10.1.2.0/24
-}}
+import {rig_match}
 @website_change not method GET HEAD OPTIONS
 @website_css {{
 	path /css/style.css
@@ -92,16 +101,21 @@ block = f"""# Website of the dashboard group (web-01 + web-02, port 3000), in tw
 }}
 handle {{
 	route {{
-		# RIG: the full website, only from the VPN and with the login "rig"
-		handle @website_rig {{
+		# Log in once on the rig: the browser gets the rig cookie and goes to the website
+		handle /rig {{
 			route {{
 				basicauth bcrypt rig {{
 					import {rig_users}
 				}}
-{indent(LISTENER, 4)}
-				handle {{
-{indent(PROXY, 5)}
-				}}
+				import {rig_cookie}
+				redir * / 303
+			}}
+		}}
+		# RIG (browser with the rig cookie): the full website
+		handle @website_rig {{
+{indent(LISTENER, 3)}
+			handle {{
+{indent(PROXY, 4)}
 			}}
 		}}
 		# VISITORS: look only. Nothing can be changed, and the buttons for a new session are hidden
@@ -128,7 +142,7 @@ if new == text:
     print("Website-blok was al up-to-date; niets veranderd.")
 else:
     open(path, "w", encoding="utf-8").write(new)
-    print("Website-blok bijgewerkt: bezoekers alleen kijken, rig-versie op https://10.1.1.10/")
+    print("Website-blok bijgewerkt: bezoekers alleen kijken, rig na inloggen op /rig")
 PY
 
 if ! caddy validate --config $CF --adapter caddyfile >/tmp/caddy-validate.log 2>&1; then
@@ -149,6 +163,7 @@ check() {  # omschrijving, verwacht, curl-argumenten
 check "website opent" 200 https://localhost/
 check "health" 200 https://localhost/api/health
 check "coureur kiezen geweigerd" 403 -X PUT https://localhost/api/active-driver
+check "rig-login vraagt wachtwoord" 401 https://localhost/rig
 check "coureur aanmaken geweigerd" 403 -X POST https://localhost/api/drivers
 if curl -sk https://localhost/css/style.css | grep -q 'data-action="new"'; then
   echo "  OK    knoppen voor een nieuwe sessie verborgen"
@@ -157,4 +172,4 @@ else
 fi
 echo
 echo "Bezoekers:  https://145-220-72-237.sslip.io"
-echo "Rig:        https://10.1.1.10/   (VPN aan, gebruiker rig)"
+echo "Rig:        open één keer https://145-220-72-237.sslip.io/rig en log in als rig"

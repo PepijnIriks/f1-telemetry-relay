@@ -7,9 +7,10 @@ What changed in each version, in plain words. The details of every change are in
 ### Website in two versions: visitors look, only the rig picks the driver
 - **Visitors** (https://145-220-72-237.sslip.io): the buttons for a new session are hidden and caddy-01 refuses every
   request that changes something (403), so nobody can pick or create a driver from outside.
-- **Rig** (https://10.1.1.10/): the full website with "Who's driving?", only from the VPN and with the login `rig`.
+- **Rig** (same address): open https://145-220-72-237.sslip.io/rig once and log in as `rig`. That browser keeps a secret
+  cookie and gets the full website with "Who's driving?".
 - **`server/enable-website-caddy.sh`** (caddy-01) sets this up and asks the password of the rig version once
-  (`--new-password` for another one). The code of the dashboard group's website is not changed.
+  (`--new-password` for another one, which also logs out every browser). The code of the dashboard group's website is not changed.
 
 ### Archive after 30 days on a new backup server bk-01
 - **Retention:** every packet stays 30 days in the database. Then `f1-archive` on pg-01 (`server/f1_archive.py`,
