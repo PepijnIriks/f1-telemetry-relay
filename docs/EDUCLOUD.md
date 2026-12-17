@@ -48,6 +48,7 @@ flowchart TB
 | **VPN for the game PC** | **145.220.72.237** (public IP of LAN) | Remote access VPN (L2TP/IPsec); clients get 10.1.2.2-10.1.2.8 |
 | VPN for admins | the same VPN on 145.220.72.237 | Admins use the game PC's VPN too: pg-01 and caddy-01 directly, web-01/02 via caddy-01 (`ssh -J`). The VPC VPN on 10.53.15.64 is switched off |
 | **Website** | **https://145-220-72-237.sslip.io** (public, no VPN) | Port forward 80/443 on 145.220.72.237 -> caddy-01 10.1.1.10; Let's Encrypt certificate. Also https://10.1.51.92 (Fontys-internal) |
+| **Website, rig version** | **https://145-220-72-237.sslip.io/rig** (once, on the rig) | Login `rig`; after that this browser can pick a driver on the normal address. Everybody else can only look (`server/enable-website-caddy.sh`) |
 | **Admin panel** | **https://10.1.1.10/admin/** (with the Educloud VPN) | Login `infra`; from the internet `/admin/` gives 404 ([ADMIN.md](ADMIN.md)) |
 
 VPN users (Network > VPN Users in Educloud) count for both VPNs. Give every person and the game PC their own
